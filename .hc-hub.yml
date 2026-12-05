@@ -1,0 +1,11 @@
+presets:
+  fix:
+    role: 日本語の校正の反映
+    command:
+    - claude
+defaults:
+  approval: auto
+ledger: .hc-hub/ledger.jsonl
+lanes:
+  docs:
+    agents: {}
