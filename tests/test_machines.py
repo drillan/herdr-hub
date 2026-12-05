@@ -42,6 +42,12 @@ def test_report_no_has_next_command() -> None:
     assert report["next"].endswith(" を打つ")
 
 
+def test_report_unknown_when_machines_is_not_a_list() -> None:
+    report = machine_report("roger", "connected", {"machines": "oops"})
+    assert report["sees_us"] == "unknown"
+    assert "next" not in report
+
+
 def _machine_ls(name: str = "roger") -> str:
     return json.dumps({"machines": [{"name": name, "state": "connected"}]})
 

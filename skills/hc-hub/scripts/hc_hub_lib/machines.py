@@ -38,7 +38,7 @@ def machine_report(
     name: str, state: str, remote: Mapping[str, Any] | None
 ) -> dict[str, Any]:
     report: dict[str, Any] = {"name": name, "state": state}
-    if remote is None:
+    if remote is None or not isinstance(remote.get("machines"), list):
         report["sees_us"] = UNKNOWN
     elif sees_us(remote, local_names()):
         report["sees_us"] = YES

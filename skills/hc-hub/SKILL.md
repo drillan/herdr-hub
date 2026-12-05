@@ -101,7 +101,7 @@ roster は編成の意図（desired state）で、`lanes.<名>.agents` は空で
 
 - **通常の送信は非同期。** 送って即答が要る同期照会だけが例外で、普通の指示・裁定は投げたら送信側のターンを終える
 - **返信は hub 宛。** worker は hub のアドレスへ `hc send` で返信する。worker がこの手段を知るのは briefing だけなので、**briefing に自分の名前・roster・hub のアドレスを必ず書く**（command で起動した worker には `<hc>` のタグが付かない）
-- **送信前に宛先を確認する。** 宛先が自分のレーンのものであることを `hc-hub guard` で確かめてから送る
+- **送信前に宛先を確認する。** 宛先が仲間であることを `hc-hub guard` で確かめてから送る
 - **監視禁止。** worker に、あるいは hub に、他の worker を監視させない（`hc wait` で張り付かせない）。hub 自身の `hc wait --children any` だけが例外。Claude 間の notify_when_idle は持ち込まない
 
 詳細とエラー対処 → [references/messaging.md](references/messaging.md)

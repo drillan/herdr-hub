@@ -54,3 +54,4 @@
 | 「確かめる」と「走らせる」を 1 コマンドに並べる | `pgrep ...; make test` で他の agent の実行と衝突する | 結果を読む前に走り始めるので、確かめていないのと同じ。別コマンドに分け、出力を読んでから走らせる。確かめた事実を次の実行に使い回さない |
 | merge 済みかを ancestry で判定 | `git rev-list --count origin/main..<branch>` が N 件で「未 merge」と出る | squash・rebase merge は祖先を切るので、merge 済みでも N 件になる。PR 側から引く: `gh pr list --state all --json number,headRefName,state,mergedAt`（`--head` は既定で open のみ） |
 | `2>/dev/null` 付きの照会が 0 件 | 「remote に無い」と読んで撤去などに進む | 「無い」と「訊けなかった（DNS・SSH の不通）」が同じ出力になる。0 件を不在の証拠にしない。エラー出力を落とさない |
+| core の再起動の後に `sync` が `replaced` だらけになる（未検証の見込み） | 再起動で全端末に新しい `created_ms` が付くので、`sync` はすべての worker を `replaced` と示すはず | 人に上げる。`adopt` し直すのは人が決めたときだけ。自動で adopt しない |

@@ -129,6 +129,8 @@ def not_before(stamp: Stamp, since_ms: int) -> bool:
 
 
 def _row_failure(hub: Hub, target: TerminalView, last: LedgerEvent) -> str | None:
+    if is_remote(last.address) or is_remote(target.address):
+        return "別のマシンの端末は spawn・adopt の記録では仲間にならない。link で結ぶ"
     if last.hub != hub.address:
         return f"前任の hub（{last.hub}）の記録で、自分の記録ではない。adopt で引き継ぐ"
     stamp = parse_ts(last.ts)
@@ -218,8 +220,12 @@ def list_members(
             continue
         view = views.get(address)
         if view is None:
-            # hc get に失敗した宛先。記録の通りに載せ、状態は分からない
+            # hc get に失敗した宛先。自分の今の記録と link だけを載せ、状態は分からない
             source = ev.event
+            if source != "link" and not (
+                ev.hub == hub.address and not_before(parse_ts(ev.ts), hub.since_ms)
+            ):
+                continue
             ops = (ev.ops or ()) if source == "link" else GUARDED_OPS
             out.append(_member(address, ev.name, None, source, tuple(ops)))
             continue

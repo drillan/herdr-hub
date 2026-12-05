@@ -78,6 +78,8 @@ hub のガードは、宛先のラベルではなく、台帳から作る**仲�
 
 worker（自分の `hc-hub.role` が `hub` でない）のガードは、ラベルで判断する。宛先の `hc-hub.lane` が自分と同じなら通し、それ以外は通さない。宛先が別のマシンの端末なら常に通さない。worker の cwd は worktree で、台帳（非追跡の `.hc-hub/`）が見えないためである。worker が送る相手を briefing に書かれた hub の宛先に限る規律は、briefing で守る（[briefing.md](briefing.md)）。
 
+hub の命令（`guard`・`members`・`sync`・`link`）は、cwd から名簿と台帳を読む。repo の本体のチェックアウトで打つ。worker の worktree で打つと、adopt した worker が仲間として通らない。
+
 ### ガードの要らない操作
 
 `hc wait --children any` と `hc ls` のように、宛先を取らない操作にガードは要らない。

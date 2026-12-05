@@ -294,6 +294,25 @@ def test_list_members_marks_unknown_and_children() -> None:
     assert by_addr["t3"]["role"] == "impl"
 
 
+def test_list_members_unreadable_row_lists_only_own_current_rows() -> None:
+    last = {
+        "t7": spawn("t7"),
+        "t8": spawn("t8", hub="t0"),
+        "t9": spawn("t9", ts="2001-09-09T01:46:39+00:00"),
+        "roger/t9k": link_row(),
+    }
+    views: dict[str, TerminalView | None] = dict.fromkeys(last)
+    got = list_members(HUB, last, views, [])
+    assert sorted(m["address"] for m in got) == ["roger/t9k", "t1", "t7"]
+
+
+def test_remote_address_in_spawn_row_gives_no_membership() -> None:
+    t = view("roger/t7")
+    assert membership(HUB, t, spawn("roger/t7")) is None
+    assert membership(HUB, t, row("roger/t7", "adopt")) is None
+    assert "別のマシン" in (exclusion(HUB, t, spawn("roger/t7")) or "")
+
+
 def test_list_members_skips_stopped() -> None:
     last = {"roger/t9k": link_row(event="stop")}
     got = list_members(HUB, last, {}, [])

@@ -819,6 +819,9 @@ def test_cli_spawn_names_worker_when_response_has_no_address(
     p = _spawn_cli(tmp_path, roster_path, "--preset", "impl", run_response="{}")
     assert p.returncode == 2
     assert "be-impl-01" in p.stderr
+    assert "台帳に無い" in p.stderr
+    assert "人に片付けを頼む" in p.stderr
+    assert "自分で片付けない" in p.stderr
     assert not (tmp_path / "rename.log").exists()
 
 

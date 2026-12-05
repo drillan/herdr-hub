@@ -607,7 +607,9 @@ def _discard_worker(hc: str, address: str, cause: Exception) -> NoReturn:
     except HcError as e:
         msg = (
             f"{cause}。起こした worker {address} を片付けられなかった（{e}）。"
-            f"hc kill {address} と hc rm {address} で片付ける"
+            f"この端末は台帳に無いので、guard は kill と rm を通さない。"
+            f"自分で片付けない。人に片付けを頼む（人が打つ手順は"
+            f" hc kill {address} と hc rm {address}）"
         )
         raise SpawnError(msg) from cause
     msg = f"{cause}。起こした worker {address} は片付けた"
@@ -618,7 +620,9 @@ def run_spawn(args: argparse.Namespace, me: str) -> None:
     resolved, argv = _spawn_target(args, me)
     out = run_hc(args.hc, argv)
     leftover = (
-        f"（名前 {args.name} の端末が残っているかもしれない。hc ls で探して片付ける）"
+        f"（名前 {args.name} の端末が残っているかもしれない。"
+        f"台帳に無いので、guard は kill と rm を通さない。"
+        f"自分で片付けない。人に片付けを頼む（人は hc ls で探す））"
     )
     try:
         response = json.loads(out)
