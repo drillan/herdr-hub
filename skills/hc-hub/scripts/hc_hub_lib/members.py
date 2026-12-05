@@ -1,4 +1,4 @@
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -186,3 +186,50 @@ def membership(
 
 def exclusion(hub: Hub, target: TerminalView, last: LedgerEvent | None) -> str | None:
     return _judge(hub, target, last)[1]
+
+
+def _member(
+    address: str,
+    name: str,
+    view: TerminalView | None,
+    source: str,
+    ops: Iterable[str],
+) -> dict[str, Any]:
+    return {
+        "address": address,
+        "name": name,
+        "role": None if view is None else view.labels.get(ROLE),
+        "machine": address.split("/", 1)[0] if is_remote(address) else None,
+        "ops": sorted(ops),
+        "source": source,
+        "state": "unknown" if view is None else view.state,
+    }
+
+
+def list_members(
+    hub: Hub,
+    last: Mapping[str, LedgerEvent],
+    views: Mapping[str, TerminalView | None],
+    children: Sequence[TerminalView],
+) -> list[dict[str, Any]]:
+    out = [_member(hub.address, "hub", views.get(hub.address), "self", GUARDED_OPS)]
+    for address, ev in last.items():
+        if ev.event == "stop" or address == hub.address:
+            continue
+        view = views.get(address)
+        if view is None:
+            # hc get に失敗した宛先。記録の通りに載せ、状態は分からない
+            source = ev.event
+            ops = ev.ops or () if source == "link" else GUARDED_OPS
+            out.append(_member(address, ev.name, None, source, tuple(ops)))
+            continue
+        found = membership(hub, view, ev)
+        if found is not None:
+            out.append(_member(address, ev.name, view, found.source, tuple(found.ops)))
+    listed = {m["address"] for m in out}
+    out.extend(
+        _member(c.address, c.address, c, "child", CHILD_OPS)
+        for c in children
+        if c.address not in listed
+    )
+    return out

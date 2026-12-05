@@ -1,6 +1,11 @@
+import json
+from pathlib import Path
+from typing import TYPE_CHECKING
+
 import pytest
+from fake_hc import make_fake_hc, run_cli
 from hc_hub_lib.guard import GUARDED_OPS, GuardError
-from hc_hub_lib.ledger import LedgerError, LedgerEvent
+from hc_hub_lib.ledger import LedgerError, LedgerEvent, event_dict
 from hc_hub_lib.members import (
     CHILD_OPS,
     Hub,
@@ -9,11 +14,15 @@ from hc_hub_lib.members import (
     exclusion,
     hub_of,
     last_events,
+    list_members,
     membership,
     not_before,
     parse_ts,
     terminal_view,
 )
+
+if TYPE_CHECKING:
+    import subprocess
 
 L = "hc-hub.lane"
 R = "hc-hub.role"
@@ -249,3 +258,253 @@ def test_child_with_other_lane_label_is_not_member() -> None:
 
 def test_foreign_row_with_malformed_ts_reports_predecessor() -> None:
     assert "前任" in (exclusion(HUB, view(), spawn("t7", hub="t0", ts="bad")) or "")
+
+
+def link_row(address: str = "roger/t9k", event: str = "link") -> LedgerEvent:
+    return LedgerEvent(
+        ts=TS_PLUS_10,
+        lane="be",
+        name="rg",
+        address=address,
+        event=event,  # type: ignore[arg-type]
+        hub="t1",
+        preset=None,
+        command=None,
+        template=None,
+        brief=None,
+        ops=("read", "send") if event == "link" else None,
+        created_ms=42 if event == "link" else None,
+    )
+
+
+def test_list_members_marks_unknown_and_children() -> None:
+    last = {"roger/t9k": link_row()}
+    child = view("t3", labels={L: "be", R: "impl"}, parent="t1")
+    got = list_members(HUB, last, {"roger/t9k": None}, [child])
+    by_addr = {m["address"]: m for m in got}
+    assert by_addr["t1"]["source"] == "self"
+    link = by_addr["roger/t9k"]
+    assert link["state"] == "unknown"
+    assert link["source"] == "link"
+    assert link["ops"] == ["read", "send"]
+    assert link["name"] == "rg"
+    assert link["machine"] == "roger"
+    assert by_addr["t3"]["source"] == "child"
+    assert by_addr["t3"]["ops"] == sorted(CHILD_OPS)
+    assert by_addr["t3"]["role"] == "impl"
+
+
+def test_list_members_skips_stopped() -> None:
+    last = {"roger/t9k": link_row(event="stop")}
+    got = list_members(HUB, last, {}, [])
+    assert [m["address"] for m in got] == ["t1"]
+
+
+HUB_LABELS = {L: "be", R: "hub", "hc-hub.since": str(SINCE_MS)}
+REMOTE = {"labels": {L: "ubuntu", R: "hub"}, "created_ms": 42}
+
+
+def make_roster(tmp_path: Path, events: list[LedgerEvent]) -> Path:
+    path = tmp_path / ".hc-hub.yml"
+    path.write_text(
+        json.dumps(
+            {
+                "presets": {"impl": {"role": "実装", "command": ["claude"]}},
+                "defaults": {"approval": "auto"},
+                "ledger": "ledger.jsonl",
+                "lanes": {"be": {}, "fe": {}},
+            }
+        )
+    )
+    (tmp_path / "ledger.jsonl").write_text(
+        "".join(json.dumps(event_dict(e), ensure_ascii=False) + "\n" for e in events)
+    )
+    return path
+
+
+def hub_cli(hc: Path, roster: Path, *args: str) -> "subprocess.CompletedProcess[str]":
+    return run_cli(
+        *args,
+        "--roster",
+        str(roster),
+        "--hc",
+        str(hc),
+        env_extra={"HC_TERMINAL_ID": "t5"},
+    )
+
+
+def ledger_rows(tmp_path: Path) -> list[dict[str, object]]:
+    text = (tmp_path / "ledger.jsonl").read_text()
+    return [json.loads(line) for line in text.splitlines()]
+
+
+def fake(tmp_path: Path, extra: dict[str, dict[str, object]] | None = None) -> Path:
+    terminals: dict[str, dict[str, object]] = {
+        "t5": {"labels": HUB_LABELS},
+        "t8": {"labels": {L: "be", R: "impl"}, "created_ms": SINCE_MS + 9_000},
+        "roger/t9k": {
+            "labels": {L: "ubuntu", R: "hub"},
+            "created_ms": 42,
+        },
+        "roger/t9z": {"labels": {L: "ubuntu", R: "impl"}, "created_ms": 42},
+    }
+    terminals.update(extra or {})
+    return make_fake_hc(tmp_path, terminals, [])
+
+
+def link(
+    hc: Path, roster: Path, target: str = "roger/t9k", *extra: str
+) -> "subprocess.CompletedProcess[str]":
+    args = extra or ("--ops", "send,read", "--name", "rg")
+    return hub_cli(hc, roster, "link", target, *args)
+
+
+def test_cli_link_writes_row_with_created_ms(tmp_path: Path) -> None:
+    roster = make_roster(tmp_path, [])
+    p = link(fake(tmp_path), roster)
+    assert p.returncode == 0, p.stderr
+    last = ledger_rows(tmp_path)[-1]
+    assert last["event"] == "link"
+    assert last["ops"] == ["read", "send"]
+    assert last["created_ms"] == 42
+    assert last["address"] == "roger/t9k"
+    assert last["name"] == "rg"
+    assert last["hub"] == "t5"
+    assert last["lane"] == "be"
+    assert json.loads(p.stdout) == last
+
+
+def test_cli_link_refuses_local_target(tmp_path: Path) -> None:
+    roster = make_roster(tmp_path, [])
+    p = link(fake(tmp_path), roster, "t8")
+    assert p.returncode == 2
+    assert "別のマシン" in p.stderr
+    assert ledger_rows(tmp_path) == []
+
+
+def test_cli_link_refuses_non_hub(tmp_path: Path) -> None:
+    roster = make_roster(tmp_path, [])
+    p = link(fake(tmp_path), roster, "roger/t9z")
+    assert p.returncode == 2
+    assert ledger_rows(tmp_path) == []
+
+
+def test_cli_link_refuses_dead_target(tmp_path: Path) -> None:
+    roster = make_roster(tmp_path, [])
+    hc = fake(tmp_path, {"roger/t9k": {**REMOTE, "state": "exited"}})
+    assert link(hc, roster).returncode == 2
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ("--ops", "kill", "--name", "rg"),
+        ("--ops", "", "--name", "rg"),
+        ("--ops", "send", "--name", "roger/t9k"),
+    ],
+)
+def test_cli_link_refuses_bad_ops_and_name(
+    tmp_path: Path, extra: tuple[str, ...]
+) -> None:
+    roster = make_roster(tmp_path, [])
+    p = link(fake(tmp_path), roster, "roger/t9k", *extra)
+    assert p.returncode == 2
+    assert ledger_rows(tmp_path) == []
+
+
+def test_cli_link_twice_is_error(tmp_path: Path) -> None:
+    roster = make_roster(tmp_path, [])
+    hc = fake(tmp_path)
+    assert link(hc, roster).returncode == 0
+    p = link(hc, roster)
+    assert p.returncode == 2
+    assert len(ledger_rows(tmp_path)) == 1
+
+
+def test_cli_unlink_requires_link_row(tmp_path: Path) -> None:
+    spawned = LedgerEvent(
+        ts=TS_PLUS_10,
+        lane="be",
+        name="w",
+        address="t8",
+        event="spawn",
+        hub="t5",
+        preset=None,
+        command=("x",),
+        template=None,
+        brief=None,
+    )
+    roster = make_roster(tmp_path, [spawned])
+    hc = fake(tmp_path)
+    assert hub_cli(hc, roster, "unlink", "t8").returncode == 2
+    assert link(hc, roster).returncode == 0
+    p = hub_cli(hc, roster, "unlink", "roger/t9k")
+    assert p.returncode == 0, p.stderr
+    last = ledger_rows(tmp_path)[-1]
+    assert last["event"] == "stop"
+    assert last["name"] == "rg"
+    assert last["address"] == "roger/t9k"
+    assert hub_cli(hc, roster, "unlink", "roger/t9k").returncode == 2
+
+
+def test_cli_unlink_works_when_target_unreachable(tmp_path: Path) -> None:
+    row_ = link_row()
+    row_ = LedgerEvent(**{**row_.__dict__, "hub": "t5"})
+    roster = make_roster(tmp_path, [row_])
+    hc = make_fake_hc(tmp_path, {"t5": {"labels": HUB_LABELS}}, [])
+    p = hub_cli(hc, roster, "unlink", "roger/t9k")
+    assert p.returncode == 0, p.stderr
+    assert ledger_rows(tmp_path)[-1]["event"] == "stop"
+
+
+def test_cli_members_lists_self_spawn_link_child(tmp_path: Path) -> None:
+    spawned = LedgerEvent(
+        ts=TS_PLUS_10,
+        lane="be",
+        name="w",
+        address="t8",
+        event="spawn",
+        hub="t5",
+        preset=None,
+        command=("x",),
+        template=None,
+        brief=None,
+    )
+    roster = make_roster(tmp_path, [spawned])
+    hc = make_fake_hc(
+        tmp_path,
+        {
+            "t5": {"labels": HUB_LABELS},
+            "t8": {"labels": {L: "be", R: "impl"}, "created_ms": SINCE_MS + 9_000},
+            "t3": {
+                "labels": {L: "be", R: "impl"},
+                "created_ms": SINCE_MS + 9_000,
+                "parent": "t5",
+            },
+            "roger/t9k": REMOTE,
+        },
+        [{"address": "t3"}, {"address": "t5"}, {"address": "roger/t9k"}],
+    )
+    assert link(hc, roster).returncode == 0
+    p = hub_cli(hc, roster, "members")
+    assert p.returncode == 0, p.stderr
+    got = {m["address"]: m for m in json.loads(p.stdout)}
+    assert {a: m["source"] for a, m in got.items()} == {
+        "t5": "self",
+        "t8": "spawn",
+        "roger/t9k": "link",
+        "t3": "child",
+    }
+    assert got["roger/t9k"]["state"] == "live"
+
+
+def test_cli_members_skips_remote_rows_of_lane_listing(tmp_path: Path) -> None:
+    roster = make_roster(tmp_path, [])
+    hc = make_fake_hc(
+        tmp_path,
+        {"t5": {"labels": HUB_LABELS}},
+        [{"address": "roger/t9k"}],
+    )
+    p = hub_cli(hc, roster, "members")
+    assert p.returncode == 0, p.stderr
+    assert [m["address"] for m in json.loads(p.stdout)] == ["t5"]

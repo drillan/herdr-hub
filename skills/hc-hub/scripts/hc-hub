@@ -57,6 +57,7 @@ from hc_hub_lib.init_roster import (
 )
 from hc_hub_lib.ledger import (
     APPEND_EVENTS,
+    LINK_OPS,
     LedgerError,
     LedgerEvent,
     append_event,
@@ -64,15 +65,19 @@ from hc_hub_lib.ledger import (
     read_events,
 )
 from hc_hub_lib.members import (
+    Hub,
     TerminalView,
     hub_of,
     is_remote,
     last_events,
+    list_members,
+    membership,
     terminal_view,
 )
 from hc_hub_lib.preflight import PreflightError, run_preflight
 from hc_hub_lib.probe import ProbeError, login_shell, probe_core, probe_shell
 from hc_hub_lib.roster import (
+    NAME_PATTERN,
     Resolved,
     Roster,
     RosterError,
@@ -124,6 +129,22 @@ def add_hc_subcommands(
     guard.add_argument("--op", required=True)
     _add_roster(guard)
     guard.add_argument("target")
+
+    members = sub.add_parser("members", help="自分のレーンの管理下の端末を出す")
+    _add_roster(members)
+    _add_hc(members)
+
+    link = sub.add_parser("link", help="別のマシンの hub を link で管理下に入れる")
+    _add_roster(link)
+    _add_hc(link)
+    link.add_argument("target")
+    link.add_argument("--ops", required=True)
+    link.add_argument("--name", required=True)
+
+    unlink = sub.add_parser("unlink", help="link を外す")
+    _add_roster(unlink)
+    _add_hc(unlink)
+    unlink.add_argument("target")
 
     space = sub.add_parser("space", help="自分の herdr.space を出す")
     _add_hc(space)
@@ -330,6 +351,127 @@ def run_guard(args: argparse.Namespace, me: str) -> None:
     check_hub(args.op, hub, target, last)
 
 
+def _now_ts() -> str:
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
+
+
+def _lane_hub(args: argparse.Namespace, me: str) -> tuple[Hub, Roster]:
+    hub = hub_of(me, get_labels(args.hc, me))
+    roster = load_roster(args.roster)
+    require_lane_hub(get_labels(args.hc, me), hub.lane)
+    return hub, roster
+
+
+def _lane_children(hc: str, hub: Hub) -> list[TerminalView]:
+    listing = hc_json(hc, ["ls", "--label", f"hc-hub.lane={hub.lane}", "--json"])
+    rows = listing.get("terminals")
+    if not isinstance(rows, list):
+        msg = "hc ls --json に terminals の配列が無い"
+        raise HcError(msg)
+    children = []
+    for row in rows:
+        address = row.get("address") if isinstance(row, dict) else None
+        if not isinstance(address, str):
+            msg = f"hc ls --json の行に文字列の address が無い: {row!r}"
+            raise HcError(msg)
+        # hc ls --label は別のマシンの端末も返す。つながらないマシンで止まらないよう除く
+        if is_remote(address) or address == hub.address:
+            continue
+        view = load_target(hc, address)
+        found = membership(hub, view, None)
+        if found is not None and found.source == "child":
+            children.append(view)
+    return children
+
+
+def run_members(args: argparse.Namespace, me: str) -> None:
+    hub, roster = _lane_hub(args, me)
+    last = last_events(read_events(roster.ledger), hub.lane)
+    views: dict[str, TerminalView | None] = {}
+    for address, ev in last.items():
+        if ev.event == "stop":
+            continue
+        try:
+            views[address] = load_target(args.hc, address)
+        except HcError:
+            views[address] = None
+    members = list_members(hub, last, views, _lane_children(args.hc, hub))
+    print(json.dumps(members, ensure_ascii=False))
+
+
+def _parse_ops(raw: str) -> tuple[str, ...]:
+    ops = {o for o in raw.split(",") if o}
+    if not ops or not ops <= LINK_OPS:
+        msg = f"--ops は {sorted(LINK_OPS)} の空でない部分集合（{raw!r}）"
+        raise LedgerError(msg)
+    return tuple(sorted(ops))
+
+
+def run_link(args: argparse.Namespace, me: str) -> None:
+    hub, roster = _lane_hub(args, me)
+    if not NAME_PATTERN.fullmatch(args.name):
+        msg = f"--name {args.name!r} は {NAME_PATTERN.pattern} に合わない"
+        raise LedgerError(msg)
+    ops = _parse_ops(args.ops)
+    target = load_target(args.hc, args.target)
+    if not is_remote(target.address):
+        msg = f"{target.address} は同じマシンの端末。link は別のマシンの hub だけ"
+        raise GuardError(msg)
+    if target.state != "live":
+        msg = f"{target.address} は live でない（{target.state}）"
+        raise GuardError(msg)
+    if target.labels.get(ROLE) != HUB_ROLE:
+        msg = f"{target.address} は hub でない（{ROLE}={target.labels.get(ROLE)!r}）"
+        raise GuardError(msg)
+    prior = last_events(read_events(roster.ledger), hub.lane).get(target.address)
+    if prior is not None and prior.event != "stop":
+        msg = f"{target.address} は既にレーン {hub.lane} の管理下（{prior.event}）"
+        raise LedgerError(msg)
+    ev = LedgerEvent(
+        ts=_now_ts(),
+        lane=hub.lane,
+        name=args.name,
+        address=target.address,
+        event="link",
+        hub=hub.address,
+        preset=None,
+        command=None,
+        template=None,
+        brief=None,
+        ops=ops,
+        created_ms=target.created_ms,
+    )
+    append_event(roster.ledger, ev)
+    print(json.dumps(event_dict(ev), ensure_ascii=False))
+
+
+def run_unlink(args: argparse.Namespace, me: str) -> None:
+    hub, roster = _lane_hub(args, me)
+    try:
+        address = load_target(args.hc, args.target).address
+    except HcError:
+        # マシンが落ちていても外せるよう、引数のまま照合する
+        address = args.target
+    prior = last_events(read_events(roster.ledger), hub.lane).get(address)
+    if prior is None or prior.event != "link":
+        msg = f"{address} の最後の記録が link でない。unlink は link だけ外す"
+        raise LedgerError(msg)
+    ev = LedgerEvent(
+        ts=_now_ts(),
+        lane=hub.lane,
+        name=prior.name,
+        address=address,
+        event="stop",
+        hub=hub.address,
+        preset=None,
+        command=None,
+        template=None,
+        brief=None,
+    )
+    append_event(roster.ledger, ev)
+    print(json.dumps(event_dict(ev), ensure_ascii=False))
+
+
 def run_start(args: argparse.Namespace, me: str) -> None:
     check_own_identity(args.hc, me)
     roster = load_roster(args.roster)
@@ -529,6 +671,9 @@ def run_init(args: argparse.Namespace, me: str) -> None:
     )
 
 
+LANE_COMMANDS = {"members": run_members, "link": run_link, "unlink": run_unlink}
+
+
 def run_hc_commands(args: argparse.Namespace) -> None:
     if args.command == "preflight":
         run_preflight(os.environ)
@@ -545,6 +690,8 @@ def run_hc_commands(args: argparse.Namespace) -> None:
         run_init(args, me)
     elif args.command == "start":
         run_start(args, me)
+    elif args.command in LANE_COMMANDS:
+        LANE_COMMANDS[args.command](args, me)
     elif args.command == "spawn":
         run_spawn(args, me)
     else:
@@ -557,6 +704,9 @@ def run(args: argparse.Namespace) -> None:
         return
     if args.command in (
         "guard",
+        "members",
+        "link",
+        "unlink",
         "space",
         "preflight",
         "start",
