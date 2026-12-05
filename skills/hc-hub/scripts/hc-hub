@@ -52,10 +52,11 @@ from hc_hub_lib.init_roster import (
     write_exclusive,
 )
 from hc_hub_lib.ledger import (
-    EVENTS,
+    APPEND_EVENTS,
     LedgerError,
     LedgerEvent,
     append_event,
+    event_dict,
     read_events,
 )
 from hc_hub_lib.preflight import PreflightError, run_preflight
@@ -182,7 +183,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_hc(append)
     for flag in ("lane", "name", "address", "hub"):
         append.add_argument(f"--{flag}", required=True)
-    append.add_argument("--event", required=True, choices=EVENTS)
+    append.add_argument("--event", required=True, choices=APPEND_EVENTS)
     append.add_argument("--preset")
     how = append.add_mutually_exclusive_group()
     how.add_argument("--command-json")
@@ -224,6 +225,9 @@ def _check_append_args(args: argparse.Namespace, roster: Roster) -> None:
     if args.template is not None and not args.template:
         msg = "--template は空でない文字列"
         raise LedgerError(msg)
+    if "/" in args.address:
+        msg = "--address は同じマシンの端末だけ（/ を含む宛先は link で扱う）"
+        raise LedgerError(msg)
     if args.preset is not None and args.preset not in roster.raw.get("presets", {}):
         msg = f"--preset {args.preset!r} は roster に定義された preset でない"
         raise RosterError(msg)
@@ -235,7 +239,7 @@ def run_ledger(args: argparse.Namespace) -> None:
         events = read_events(roster.ledger)
         if args.lane is not None:
             events = [e for e in events if e.lane == args.lane]
-        print(json.dumps([dataclasses.asdict(e) for e in events], ensure_ascii=False))
+        print(json.dumps([event_dict(e) for e in events], ensure_ascii=False))
         return
     if args.lane not in roster.lanes:
         msg = f"未知のレーン {args.lane!r}（roster: {roster.path}）"
@@ -258,7 +262,7 @@ def run_ledger(args: argparse.Namespace) -> None:
     append_event(
         roster.ledger,
         LedgerEvent(
-            ts=datetime.now(UTC).isoformat(timespec="seconds"),
+            ts=datetime.now(UTC).isoformat(timespec="milliseconds"),
             lane=args.lane,
             name=args.name,
             address=args.address,
