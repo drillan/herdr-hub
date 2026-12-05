@@ -8,9 +8,10 @@ import dataclasses
 import json
 import os
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -23,11 +24,14 @@ from hc_hub_lib.gitignore import (
     require_roster_not_ignored,
 )
 from hc_hub_lib.guard import (
+    HUB_ROLE,
+    ROLE,
     SESSION,
     GuardError,
-    check,
+    check_hub,
     check_own_terminal,
     check_placement_tab,
+    check_worker,
 )
 from hc_hub_lib.hc_client import (
     HcError,
@@ -52,15 +56,29 @@ from hc_hub_lib.init_roster import (
     write_exclusive,
 )
 from hc_hub_lib.ledger import (
-    EVENTS,
+    APPEND_EVENTS,
+    LINK_OPS,
     LedgerError,
     LedgerEvent,
     append_event,
+    event_dict,
     read_events,
+)
+from hc_hub_lib.machines import machine_report
+from hc_hub_lib.members import (
+    Hub,
+    TerminalView,
+    hub_of,
+    is_remote,
+    last_events,
+    list_members,
+    membership,
+    terminal_view,
 )
 from hc_hub_lib.preflight import PreflightError, run_preflight
 from hc_hub_lib.probe import ProbeError, login_shell, probe_core, probe_shell
 from hc_hub_lib.roster import (
+    NAME_PATTERN,
     Resolved,
     Roster,
     RosterError,
@@ -73,11 +91,13 @@ from hc_hub_lib.roster import (
 from hc_hub_lib.spawn import (
     SpawnError,
     ensure_state_dir,
+    foreground_is_claude,
     name_tab,
     require_lane_hub,
     spawn_argv,
     start_hub,
 )
+from hc_hub_lib.sync import NEXT_HUMAN, Finding, find_drift
 from hc_hub_lib.workspace import (
     WorkspaceError,
     require_main_checkout_top,
@@ -103,19 +123,52 @@ def _add_hc(p: argparse.ArgumentParser) -> None:
     p.add_argument("--hc", default="hc")
 
 
+def add_lane_subcommands(
+    sub: "argparse._SubParsersAction[argparse.ArgumentParser]",
+) -> None:
+    members = sub.add_parser("members", help="自分のレーンの管理下の端末を出す")
+    _add_roster(members)
+    _add_hc(members)
+
+    link = sub.add_parser("link", help="別のマシンの hub を link で管理下に入れる")
+    _add_roster(link)
+    _add_hc(link)
+    link.add_argument("target")
+    link.add_argument("--ops", required=True)
+    link.add_argument("--name", required=True)
+
+    sync = sub.add_parser("sync", help="台帳と生きている端末のずれを出す")
+    _add_roster(sync)
+    _add_hc(sync)
+    sync.add_argument("--apply", action="store_true")
+
+    unlink = sub.add_parser("unlink", help="link を外す")
+    _add_roster(unlink)
+    _add_hc(unlink)
+    unlink.add_argument("target")
+
+
 def add_hc_subcommands(
     sub: "argparse._SubParsersAction[argparse.ArgumentParser]",
 ) -> None:
     guard = sub.add_parser("guard", help="操作前にレーンの隔離を検査する")
     _add_hc(guard)
     guard.add_argument("--op", required=True)
+    _add_roster(guard)
     guard.add_argument("target")
+
+    add_lane_subcommands(sub)
 
     space = sub.add_parser("space", help="自分の herdr.space を出す")
     _add_hc(space)
 
     preflight = sub.add_parser("preflight", help="hc の前提を検査する")
     _add_hc(preflight)
+
+    machines = sub.add_parser(
+        "machines", help="向こうのマシンからこちらが見えるかを確かめる"
+    )
+    _add_hc(machines)
 
     detect = sub.add_parser("detect", help="エージェントが使えるかを判定する")
     _add_hc(detect)
@@ -182,7 +235,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_hc(append)
     for flag in ("lane", "name", "address", "hub"):
         append.add_argument(f"--{flag}", required=True)
-    append.add_argument("--event", required=True, choices=EVENTS)
+    append.add_argument("--event", required=True, choices=APPEND_EVENTS)
     append.add_argument("--preset")
     how = append.add_mutually_exclusive_group()
     how.add_argument("--command-json")
@@ -224,9 +277,40 @@ def _check_append_args(args: argparse.Namespace, roster: Roster) -> None:
     if args.template is not None and not args.template:
         msg = "--template は空でない文字列"
         raise LedgerError(msg)
+    if "/" in args.address:
+        msg = "--address は同じマシンの端末だけ（/ を含む宛先は link で扱う）"
+        raise LedgerError(msg)
     if args.preset is not None and args.preset not in roster.raw.get("presets", {}):
         msg = f"--preset {args.preset!r} は roster に定義された preset でない"
         raise RosterError(msg)
+
+
+def _canonical_address(hc: str, typed: str) -> str:
+    # guard・members・sync は hc get の address で台帳を引くので、その形で保存する
+    address = get_terminal(hc, typed).get("address")
+    if not isinstance(address, str) or not address:
+        msg = f"hc get {typed} の応答に文字列の address が無い"
+        raise HcError(msg)
+    return address
+
+
+def _stop_address(roster: Roster, lane: str, typed: str) -> str:
+    # stop は rm の後に打つ。rm は名前を空けるので hc get では引かず、台帳から決める
+    live = {
+        a: ev
+        for a, ev in last_events(read_events(roster.ledger), lane).items()
+        if ev.event != "stop"
+    }
+    if typed in live:
+        return typed
+    named = [a for a, ev in live.items() if ev.name == typed]
+    if len(named) == 1:
+        return named[0]
+    msg = (
+        f"--address {typed!r} をレーン {lane} の台帳から一つに決められない。"
+        "台帳の tN の宛先を指定する（hc-hub ledger list で見る）"
+    )
+    raise LedgerError(msg)
 
 
 def run_ledger(args: argparse.Namespace) -> None:
@@ -235,12 +319,16 @@ def run_ledger(args: argparse.Namespace) -> None:
         events = read_events(roster.ledger)
         if args.lane is not None:
             events = [e for e in events if e.lane == args.lane]
-        print(json.dumps([dataclasses.asdict(e) for e in events], ensure_ascii=False))
+        print(json.dumps([event_dict(e) for e in events], ensure_ascii=False))
         return
     if args.lane not in roster.lanes:
         msg = f"未知のレーン {args.lane!r}（roster: {roster.path}）"
         raise RosterError(msg)
     _check_append_args(args, roster)
+    if args.event == "stop":
+        address = _stop_address(roster, args.lane, args.address)
+    else:
+        address = _canonical_address(args.hc, args.address)
     command = _parse_command_json(args.command_json)
     template = args.template
     if args.resolve:
@@ -258,10 +346,10 @@ def run_ledger(args: argparse.Namespace) -> None:
     append_event(
         roster.ledger,
         LedgerEvent(
-            ts=datetime.now(UTC).isoformat(timespec="seconds"),
+            ts=_now_ts(),
             lane=args.lane,
             name=args.name,
-            address=args.address,
+            address=address,
             event=args.event,
             hub=args.hub,
             preset=args.preset,
@@ -297,6 +385,207 @@ def check_own_identity(hc: str, me: str) -> None:
     check_own_terminal(me, labels, same)
 
 
+def load_target(hc: str, target: str) -> TerminalView:
+    return terminal_view(get_terminal(hc, target))
+
+
+def run_guard(args: argparse.Namespace, me: str) -> None:
+    self_labels = get_labels(args.hc, me)
+    target = load_target(args.hc, args.target)
+    if self_labels.get(ROLE) != HUB_ROLE:
+        check_worker(args.op, self_labels, target)
+        return
+    hub = hub_of(me, self_labels)
+    roster = load_roster(args.roster)
+    last = last_events(read_events(roster.ledger), hub.lane).get(target.address)
+    check_hub(args.op, hub, target, last)
+
+
+def _now_ts() -> str:
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
+
+
+def _lane_hub(args: argparse.Namespace, me: str) -> tuple[Hub, Roster]:
+    hub = hub_of(me, get_labels(args.hc, me))
+    return hub, load_roster(args.roster)
+
+
+def _lane_views(hc: str, hub: Hub) -> list[TerminalView]:
+    listing = hc_json(hc, ["ls", "--label", f"hc-hub.lane={hub.lane}", "--json"])
+    rows = listing.get("terminals")
+    if not isinstance(rows, list):
+        msg = "hc ls --json に terminals の配列が無い"
+        raise HcError(msg)
+    views = []
+    for row in rows:
+        address = row.get("address") if isinstance(row, dict) else None
+        if not isinstance(address, str):
+            msg = f"hc ls --json の行に文字列の address が無い: {row!r}"
+            raise HcError(msg)
+        # hc ls --label は別のマシンの端末も返す。つながらないマシンで止まらないよう除く
+        if is_remote(address) or address == hub.address:
+            continue
+        try:
+            views.append(load_target(hc, address))
+        except (HcError, GuardError):
+            # ls と get の間に消えた端末や、読めない応答の端末は飛ばす
+            continue
+    return views
+
+
+def _lane_children(hc: str, hub: Hub) -> list[TerminalView]:
+    children = []
+    for view in _lane_views(hc, hub):
+        found = membership(hub, view, None)
+        if found is not None and found.source == "child":
+            children.append(view)
+    return children
+
+
+def run_members(args: argparse.Namespace, me: str) -> None:
+    hub, roster = _lane_hub(args, me)
+    last = last_events(read_events(roster.ledger), hub.lane)
+    views: dict[str, TerminalView | None] = {hub.address: load_target(args.hc, me)}
+    for address, ev in last.items():
+        if ev.event == "stop":
+            continue
+        try:
+            views[address] = load_target(args.hc, address)
+        except (HcError, GuardError):
+            views[address] = None
+    members = list_members(hub, last, views, _lane_children(args.hc, hub))
+    print(json.dumps(members, ensure_ascii=False))
+
+
+def _unreadable_finding(f: Finding) -> Finding:
+    # 端末はあるが応答を読めない。ended にして --apply で stop を書かない
+    if f.kind != "ended":
+        return f
+    return dataclasses.replace(
+        f,
+        kind="unreadable",
+        detail="hc get の応答を読めず、端末の状態が分からない",
+        next=NEXT_HUMAN,
+    )
+
+
+def run_sync(args: argparse.Namespace, me: str) -> None:
+    hub, roster = _lane_hub(args, me)
+    last = last_events(read_events(roster.ledger), hub.lane)
+    views: dict[str, TerminalView | None] = {hub.address: load_target(args.hc, me)}
+    unreadable: set[str] = set()
+    for address, ev in last.items():
+        if ev.event == "stop":
+            continue
+        try:
+            views[address] = load_target(args.hc, address)
+        except HcError:
+            views[address] = None
+        except GuardError:
+            views[address] = None
+            unreadable.add(address)
+    findings = find_drift(hub, last, views, _lane_views(args.hc, hub))
+    findings = [
+        _unreadable_finding(f) if f.address in unreadable else f for f in findings
+    ]
+    applied: list[str] = []
+    if args.apply:
+        for f in findings:
+            if f.kind != "ended":
+                continue
+            append_event(
+                roster.ledger,
+                LedgerEvent(
+                    ts=_now_ts(),
+                    lane=hub.lane,
+                    name=last[f.address].name,
+                    address=f.address,
+                    event="stop",
+                    hub=hub.address,
+                    preset=None,
+                    command=None,
+                    template=None,
+                    brief=None,
+                ),
+            )
+            applied.append(f.address)
+    out = {"findings": [dataclasses.asdict(f) for f in findings], "applied": applied}
+    print(json.dumps(out, ensure_ascii=False))
+
+
+def _parse_ops(raw: str) -> tuple[str, ...]:
+    ops = {o for o in raw.split(",") if o}
+    if not ops or not ops <= LINK_OPS:
+        msg = f"--ops は {sorted(LINK_OPS)} の空でない部分集合（{raw!r}）"
+        raise LedgerError(msg)
+    return tuple(sorted(ops))
+
+
+def run_link(args: argparse.Namespace, me: str) -> None:
+    hub, roster = _lane_hub(args, me)
+    if not NAME_PATTERN.fullmatch(args.name):
+        msg = f"--name {args.name!r} は {NAME_PATTERN.pattern} に合わない"
+        raise LedgerError(msg)
+    ops = _parse_ops(args.ops)
+    target = load_target(args.hc, args.target)
+    if not is_remote(target.address):
+        msg = f"{target.address} は同じマシンの端末。link は別のマシンの hub だけ"
+        raise GuardError(msg)
+    if target.state != "live":
+        msg = f"{target.address} は live でない（{target.state}）"
+        raise GuardError(msg)
+    if target.labels.get(ROLE) != HUB_ROLE:
+        msg = f"{target.address} は hub でない（{ROLE}={target.labels.get(ROLE)!r}）"
+        raise GuardError(msg)
+    prior = last_events(read_events(roster.ledger), hub.lane).get(target.address)
+    if prior is not None and prior.event != "stop":
+        msg = f"{target.address} は既にレーン {hub.lane} の管理下（{prior.event}）"
+        raise LedgerError(msg)
+    ev = LedgerEvent(
+        ts=_now_ts(),
+        lane=hub.lane,
+        name=args.name,
+        address=target.address,
+        event="link",
+        hub=hub.address,
+        preset=None,
+        command=None,
+        template=None,
+        brief=None,
+        ops=ops,
+        created_ms=target.created_ms,
+    )
+    append_event(roster.ledger, ev)
+    print(json.dumps(event_dict(ev), ensure_ascii=False))
+
+
+def run_unlink(args: argparse.Namespace, me: str) -> None:
+    hub, roster = _lane_hub(args, me)
+    try:
+        address = load_target(args.hc, args.target).address
+    except HcError:
+        # マシンが落ちていても外せるよう、引数のまま照合する
+        address = args.target
+    prior = last_events(read_events(roster.ledger), hub.lane).get(address)
+    if prior is None or prior.event != "link":
+        msg = f"{address} の最後の記録が link でない。unlink は link だけ外す"
+        raise LedgerError(msg)
+    ev = LedgerEvent(
+        ts=_now_ts(),
+        lane=hub.lane,
+        name=prior.name,
+        address=address,
+        event="stop",
+        hub=hub.address,
+        preset=None,
+        command=None,
+        template=None,
+        brief=None,
+    )
+    append_event(roster.ledger, ev)
+    print(json.dumps(event_dict(ev), ensure_ascii=False))
+
+
 def run_start(args: argparse.Namespace, me: str) -> None:
     check_own_identity(args.hc, me)
     roster = load_roster(args.roster)
@@ -322,8 +611,19 @@ def run_start(args: argparse.Namespace, me: str) -> None:
             msg = f"hc ls --json の行に文字列の address が無い: {row!r}"
             raise HcError(msg)
         addresses.append(address)
-    hubs = [get_terminal(args.hc, a) for a in addresses]
-    labels = start_hub(roster, args.lane, me, hubs)
+    # 別のマシンの hub は数えない（つながらないマシンで止まらないため）
+    hubs = [get_terminal(args.hc, a) for a in addresses if not is_remote(a)]
+    now_ms = time.time_ns() // 1_000_000
+    self_term = get_terminal(args.hc, me)
+    labels = start_hub(
+        roster,
+        args.lane,
+        me,
+        hubs,
+        now_ms=now_ms,
+        self_labels=get_labels(args.hc, me),
+        foreground_is_claude=foreground_is_claude(self_term),
+    )
     ensure_state_dir(roster)
     run_hc(args.hc, ["label", me, *labels])
 
@@ -362,7 +662,9 @@ def _discard_worker(hc: str, address: str, cause: Exception) -> NoReturn:
     except HcError as e:
         msg = (
             f"{cause}。起こした worker {address} を片付けられなかった（{e}）。"
-            f"hc kill {address} と hc rm {address} で片付ける"
+            f"この端末は台帳に無いので、guard は kill と rm を通さない。"
+            f"自分で片付けない。人に片付けを頼む（人が打つ手順は"
+            f" hc kill {address} と hc rm {address}）"
         )
         raise SpawnError(msg) from cause
     msg = f"{cause}。起こした worker {address} は片付けた"
@@ -373,7 +675,9 @@ def run_spawn(args: argparse.Namespace, me: str) -> None:
     resolved, argv = _spawn_target(args, me)
     out = run_hc(args.hc, argv)
     leftover = (
-        f"（名前 {args.name} の端末が残っているかもしれない。hc ls で探して片付ける）"
+        f"（名前 {args.name} の端末が残っているかもしれない。"
+        f"台帳に無いので、guard は kill と rm を通さない。"
+        f"自分で片付けない。人に片付けを頼む（人は hc ls で探す））"
     )
     try:
         response = json.loads(out)
@@ -485,14 +789,63 @@ def run_init(args: argparse.Namespace, me: str) -> None:
     )
 
 
+LANE_COMMANDS = {
+    "members": run_members,
+    "link": run_link,
+    "unlink": run_unlink,
+    "sync": run_sync,
+}
+
+
+def run_machines(args: argparse.Namespace) -> None:
+    listing = hc_json(args.hc, ["machine", "ls", "--json"])
+    machines = listing.get("machines")
+    if not isinstance(machines, list):
+        msg = "hc machine ls の machines が配列ではない"
+        raise HcError(msg)
+    reports = []
+    for entry in machines:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("name")
+        if not isinstance(name, str) or not name:
+            continue
+        remote: dict[str, Any] | None
+        try:
+            out = run_hc(
+                args.hc,
+                [
+                    "exec",
+                    "--on",
+                    name,
+                    "--timeout",
+                    "10",
+                    "hc",
+                    "machine",
+                    "ls",
+                    "--json",
+                ],
+                timeout=15,
+            )
+            parsed = json.loads(out)
+            remote = parsed if isinstance(parsed, dict) else None
+        except (HcError, json.JSONDecodeError):
+            remote = None
+        reports.append(machine_report(name, str(entry.get("state", "")), remote))
+    print(json.dumps(reports, ensure_ascii=False))
+
+
 def run_hc_commands(args: argparse.Namespace) -> None:
+    if args.command == "machines":
+        run_machines(args)
+        return
     if args.command == "preflight":
         run_preflight(os.environ)
         check_own_identity(args.hc, terminal_id(os.environ))
         return
     me = terminal_id(os.environ)
     if args.command == "guard":
-        check(args.op, get_labels(args.hc, me), get_labels(args.hc, args.target))
+        run_guard(args, me)
     elif args.command == "space":
         print(check_placement_tab(get_labels(args.hc, me)))
     elif args.command == "detect":
@@ -501,6 +854,8 @@ def run_hc_commands(args: argparse.Namespace) -> None:
         run_init(args, me)
     elif args.command == "start":
         run_start(args, me)
+    elif args.command in LANE_COMMANDS:
+        LANE_COMMANDS[args.command](args, me)
     elif args.command == "spawn":
         run_spawn(args, me)
     else:
@@ -513,6 +868,11 @@ def run(args: argparse.Namespace) -> None:
         return
     if args.command in (
         "guard",
+        "members",
+        "link",
+        "unlink",
+        "sync",
+        "machines",
         "space",
         "preflight",
         "start",

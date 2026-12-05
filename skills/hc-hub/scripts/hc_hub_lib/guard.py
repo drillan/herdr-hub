@@ -1,4 +1,9 @@
 from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .ledger import LedgerEvent
+    from .members import Hub, TerminalView
 
 LANE = "hc-hub.lane"
 ROLE = "hc-hub.role"
@@ -28,31 +33,87 @@ class GuardError(Exception):
     pass
 
 
-def check(
-    op: str, self_labels: Mapping[str, str], target_labels: Mapping[str, str]
-) -> None:
+def _require_guarded(op: str) -> None:
     if op not in GUARDED_OPS:
         msg = f"ガード対象外の操作 {op!r}。対象: {', '.join(sorted(GUARDED_OPS))}"
         raise GuardError(msg)
+
+
+def check_worker(
+    op: str, self_labels: Mapping[str, str], target: "TerminalView"
+) -> None:
+    # worker が打つガード。ラベルだけで同じレーンを判断する。別のマシンは常に不可
+    from .members import is_remote  # noqa: PLC0415 members が guard を読むため
+
+    _require_guarded(op)
     if LANE not in self_labels or ROLE not in self_labels:
         msg = f"自分に {LANE} か {ROLE} が無い。先に hc-hub start を実行する"
         raise GuardError(msg)
-    if LANE not in target_labels or ROLE not in target_labels:
+    if is_remote(target.address):
+        msg = f"別のマシンの端末 {target.address} への {op} は worker からは不可"
+        raise GuardError(msg)
+    target_lane = target.labels.get(LANE)
+    if target_lane is None or ROLE not in target.labels:
         msg = f"宛先に {LANE} か {ROLE} のラベルが無く、レーンを判定できない"
         raise GuardError(msg)
-    if self_labels[LANE] == target_labels[LANE]:
-        return
-    cross_hub_send = (
-        op == "send"
-        and self_labels[ROLE] == HUB_ROLE
-        and target_labels[ROLE] == HUB_ROLE
-    )
-    if not cross_hub_send:
+    if self_labels[LANE] != target_lane:
         msg = (
-            f"レーン {self_labels[LANE]} から別レーン {target_labels[LANE]} への "
-            f"{op} は不可（別レーンへは hub 同士の send のみ）"
+            f"レーン {self_labels[LANE]} から別レーン {target_lane} への "
+            f"{op} は worker からは不可"
         )
         raise GuardError(msg)
+
+
+def check_hub(
+    op: str, hub: "Hub", target: "TerminalView", last: "LedgerEvent | None"
+) -> None:
+    # hub が打つガード。仲間の一覧（台帳・端末の同一性・在任の開始・子）で判断する
+    from .members import (  # noqa: PLC0415
+        created_before,
+        exclusion,
+        is_remote,
+        membership,
+        parse_ts,
+    )
+
+    _require_guarded(op)
+    m = membership(hub, target, last)
+    if m is not None and op in m.ops:
+        if target.state != "live" and op != "rm":
+            msg = f"宛先 {target.address} は live でない（{target.state}）。{op} は不可"
+            raise GuardError(msg)
+        return
+    target_lane = target.labels.get(LANE)
+    if (
+        op == "send"
+        and target.labels.get(ROLE) == HUB_ROLE
+        and target_lane
+        and target_lane != hub.lane
+        and not is_remote(target.address)
+    ):
+        return
+    if (
+        last is not None
+        and last.event == "stop"
+        and target.state != "live"
+        and op == "rm"
+        and not is_remote(target.address)
+        and target.labels.get(LANE) == hub.lane
+        and created_before(target.created_ms, parse_ts(last.ts))
+    ):
+        # 記録された端末のままであること（宛先が振り直されていない）を確かめる
+        return
+    if m is not None:
+        msg = (
+            f"宛先 {target.address} は {m.source} の仲間だが、{op} は許されていない"
+            f"（許す操作: {', '.join(sorted(m.ops))}）"
+        )
+    else:
+        msg = (
+            f"宛先 {target.address} は仲間でない: {exclusion(hub, target, last)}"
+            f"（{op} は不可）"
+        )
+    raise GuardError(msg)
 
 
 def check_placement_tab(self_labels: Mapping[str, str]) -> str:

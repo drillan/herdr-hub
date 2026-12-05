@@ -31,18 +31,18 @@ def _error_message(stdout: str, stderr: str) -> str:
     return stderr.strip() or stdout.strip()
 
 
-def run_hc(hc: str, args: list[str]) -> str:
+def run_hc(hc: str, args: list[str], timeout: float = HC_TIMEOUT_SECONDS) -> str:
     try:
         proc = subprocess.run(  # noqa: S603
             [hc, *args],
             capture_output=True,
             text=True,
             check=False,
-            timeout=HC_TIMEOUT_SECONDS,
+            timeout=timeout,
         )
     except subprocess.TimeoutExpired as e:
         command = " ".join(args)
-        msg = f"{hc} {command} が {HC_TIMEOUT_SECONDS:g} 秒以内に終わらずタイムアウト"
+        msg = f"{hc} {command} が {timeout:g} 秒以内に終わらずタイムアウト"
         raise HcError(msg) from e
     except OSError as e:
         msg = f"{hc} を実行できない: {e}"

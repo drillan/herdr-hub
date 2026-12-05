@@ -33,8 +33,8 @@ hc read <t>
    - 閾値は handoff を書くのに十分な残量が残るうちに置く。遅らせると handoff 品質のリスクを取る（交代コストの支配項は後任の再暖機で、発火時期に依存しない）
 2. **前任が生きている間に、後任を仮名 `<元の名前の短縮>-h<連番>` で起こす**（名前は core 全体で一意なので、同名を取れない）。仮名は 32 文字に収め、`-h<連番>` が必ず入るように元の名前の末尾を削る（例: 元の名前が 32 文字なら先頭の 29 文字 + `-h1`）。連番は 1 から始め、台帳の同じ接頭辞の名前を数えて次を取る。`-next` のように毎回連結して長くしない。手順は [startup.md](startup.md)
 3. **briefing の内容ブロックは前任が後任へ直接送る**（分担表は [briefing.md](briefing.md)）。前任が書くのは現在の状態・最初の一手・既知の罠、hub が書くのは宛先 guard・役割・作法・境界・進め方。hub は前任が送る内容を検査してよいが、書き換えて自分の文にしない
-4. **前任の exit 後は、仮名のまま運用する。** hc には端末の名前を起動後に変える操作が無い（`hc --help` にある rename は別のマシンの名前を変えるもので、端末のものではない）ので、正名には戻さない。`hc-hub ledger append` で前任に `stop`、後任に仮名のまま記録する。常駐 agent の照合は名前でなく `hc-hub.role` ラベルで行うので、仮名でも roster のエントリに結びつく。前任の片付けは、`hc-hub guard --op kill <t>` → `hc kill`、`hc-hub guard --op rm <t>` → `hc rm`
-5. **前任の端末が残っているとき**（エージェントが exit しても、shell の中で動いていた等でターミナルが `live` のままのとき）は、ラベルを外すか、端末を片付ける。残したままだと、常駐 agent の照合（`hc-hub.role` ラベル）が前任の端末にも当たり、後任と区別できなくなる。ラベルを外す手順は、`hc-hub guard --op label <t>` の後に `hc label <t> hc-hub.role= hc-hub.lane=`（`hc label --help`: `key=` で消える）。端末ごと片付けるなら、上の `kill` → `rm`
+4. **前任の exit 後は、仮名のまま運用する。** hc には端末の名前を起動後に変える操作が無い（`hc --help` にある rename は別のマシンの名前を変えるもので、端末のものではない）ので、正名には戻さない。後任は仮名のまま台帳に記録する（依頼が届いたと確認できてから。[startup.md](startup.md)）。常駐 agent の照合は名前でなく `hc-hub.role` ラベルで行うので、仮名でも roster のエントリに結びつく。前任は、片付けてから stop を記録する。`hc-hub guard --op kill <t>` → `hc kill <t>`、`hc-hub guard --op rm <t>` → `hc rm <t>` の後に、`hc-hub ledger append --lane <L> --name <前任の名前> --address <t> --hub "$HC_TERMINAL_ID" --event stop` を打つ。端末がもう live でなければ `kill` は要らず、`rm` だけでよい。stop を先に書くと、前任は仲間から外れ、後の `kill`・`rm`・`label` がガードで止まる
+5. **前任の端末が残っているとき**（エージェントが exit しても、shell の中で動いていた等でターミナルが `live` のままのとき）は、ラベルを外すか、端末を片付ける。どちらも、手順 4 の stop を記録する前に行う。残したままだと、常駐 agent の照合（`hc-hub.role` ラベル）が前任の端末にも当たり、後任と区別できなくなる。ラベルを外す手順は、`hc-hub guard --op label <t>` の後に `hc label <t> hc-hub.role= hc-hub.lane=`（`hc label --help`: `key=` で消える）。ラベルを外すと前任はレーンのラベルを失い、仲間の条件から外れるので、続けて stop を記録する。端末ごと片付けるなら、手順 4 の `kill` → `rm`
 
 ## 発火時のコストを常時の記録で減らす
 
@@ -74,7 +74,7 @@ hub 自身の交代は人が手で行う。前任が引き継ぎを書いてか�
 
 1. 前任が引き継ぎ（下記）を書く。ファイルにするなら `.hc-hub/handover/<レーン>.md`（設計者の判断で、spec が定めた場所ではない）に絶対パスで置く
 2. 前任を終了する（人が行う）
-3. 人が新しいセッションを起ち上げる。roster ファイルが新しい hub セッションの再開資材になり、後任は `hc-hub start --lane <L>` でレーン名を渡して起動する
+3. 人が新しいセッションを起ち上げる。roster ファイルが新しい hub セッションの再開資材になり、後任は `hc-hub start --lane <L>` でレーン名を渡して起動する。`start` は在任の開始 `hc-hub.since` を付ける。前任の hub が起こした・引き継いだ worker は、後任が `adopt` を記録するまで仲間でない（[lanes.md](lanes.md)）。ガードは、それらの worker への `read` も `send` も通さない
 4. 後任が hub 起動時の点検を行う（次節）
 5. 後任が、引き継いだ worker の全員に、自分のアドレスを新しい返信先として `hc send` で必ず知らせる。briefing に書かれた返信先は前任のアドレスのままだからである
 6. 引き継いだ worker ごとに `hc wait <t>` をバックグラウンドで並べて走らせる（次々節）。自分の子（後任が起こした worker）がいればそちらは `hc wait --children any`。待ち方の全体は [messaging.md](messaging.md)
@@ -87,11 +87,13 @@ hub 自身の交代は人が手で行う。前任が引き継ぎを書いてか�
 
 起動した hub は、レーンに残っている worker を次の順で確かめる。操作の前に毎回 `hc-hub guard` を通す。
 
-1. `hc ls --label hc-hub.lane=<L>` で候補を絞る
-2. 1 件ずつ `hc get <t> --json` で `parent` と `state` を読み、親がもう生きていない worker を一覧にする（`hc ls` の各行はラベル・名前・親を返さない）
-3. `hc-hub ledger list --lane <L>` と突き合わせる
-4. 台帳にあるものは、引き継ぐなら `hc-hub ledger append --event adopt` で記録する。要らないものは `hc kill` → `hc rm` で片付け、`stop` を記録する。どれを引き継ぐかは hub が判断し、判断できなければ人に尋ねる
-5. ラベルはあるのに台帳に無い worker は、引き継がずに人に上げる
+1. `hc-hub sync` を打ち、台帳と今動いている端末のずれを一覧にする。既定では台帳に書かない。項目の種類（`kind`）と次に打つことは [roster.md](roster.md) の表にある
+2. 項目に出た宛先は、`hc-hub ledger list --lane <L>` と `hc get <t> --json` で台帳の行と `parent`・`state` を確かめる（`hc get` はガードの対象外）
+3. 前任の hub の記録と、自分の在任の開始より前の記録（`unadopted`）は、後任が adopt するまで仲間でない。ガードは `read` も `kill` も通さないので、引き継ぐかは台帳の行と前任の引き継ぎで判断する
+4. 台帳にあるもの（`unadopted`）は、引き継ぐなら `hc-hub ledger append --lane <L> --name <名前> --address <t> --hub "$HC_TERMINAL_ID" --event adopt` で記録する。引き継がないものも、まず同じ `--event adopt` を記録して自分の仲間にしてから、`hc kill` → `hc rm` で片付け、最後に `--event stop` を記録する。前任の記録のままでは仲間でないので、`kill` がガードで止まる。端末がもう live でなければ、adopt の後は `rm` だけでよい。どれを引き継ぐかは hub が判断し、判断できなければ人に尋ねる
+5. 自分の記録で終わった仲間（`ended`）は、`hc-hub sync --apply` で stop を書き、`hc-hub guard --op rm <t>` の後に `hc rm <t>` で片付ける（宛先が見つからなければ `rm` は要らない）
+6. ラベルはあるのに台帳に無い worker（`unlisted`）、別の端末に替わった宛先（`replaced`）、ラベルが合わない自分の端末（`mislabeled`）、応答を読めない端末（`unreadable`）は、引き継がずに人に上げる。見えない link 先（`link_unreachable`）は、外すかを人に尋ね、人の判断で `hc-hub unlink <machine/t>` を打つ
+7. 終えたら `hc-hub sync` をもう一度打ち、残った項目が人に上げたものだけであることを確かめる
 
 ### 引き継いだ worker の見張り
 

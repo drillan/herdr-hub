@@ -23,8 +23,13 @@
 | エージェントが権限確認の画面で止まる | `blocked`。画面に承認 UI（「この Bash を実行してよいか」など） | hub は approval の範囲で画面を読んで答え、範囲外は人に上げる（従来の「hub は UI を回答しない」から変えた。[approvals.md](approvals.md)） |
 | worker の tab が意図しない space に出る | 想定と別の space に新しい tab が出る | tab の置き先を指定しないと意図しない space に出る。worker の `herdr.space` ラベルは hub 自身の値から決める（`hc-hub space`）。hub に無ければエラーで止まり、黙って `hidden` にしない（[startup.md](startup.md)） |
 | 制御コマンドが permission に拒否される | `hc send`・`hc run` などが分類器に拒否される | 複合コマンド（`cd`・`;`・パイプ・`echo >>` の同梱）は permission の allow の先頭一致から外れ、分類器の判定に回る。制御コマンドは単独で打つ（roster・ログの更新は別コマンドに分ける）。`hc-hub spawn` も単独で打つ。`spawn-argv` で組むときは、単独で打って終了コードを確かめてから `hc` に渡す。プロセス置換の中に入れると失敗の終了コードが捨てられる（[startup.md](startup.md)） |
-| 宛先が別集団の同名 agent に届く | 意図しないターミナルが応答する | 名前の解決がマシン全域の経路は、別集団の同名 agent に届く。集団が混在する環境では宛先を限定する。hc の名前は core 全体で一意で、`hc-hub guard` が宛先のレーンラベルを確かめる（[lanes.md](lanes.md)） |
+| 宛先が別集団の同名 agent に届く | 意図しないターミナルが応答する | 名前の解決がマシン全域の経路は、別集団の同名 agent に届く。集団が混在する環境では宛先を限定する。hc の名前は core 全体で一意で、`hc-hub guard` が、宛先が台帳の仲間かを確かめる（[lanes.md](lanes.md)） |
 | agent 終了後に空のターミナルが残る | `hc ls` に `state: finished` のターミナルが残る | agent の終了と後始末は別。hub の停止は `hc kill` → `hc rm` まで行い、台帳に `stop` を記録する（[messaging.md](messaging.md)）。tab は `hc kill` で自動で消える（実測） |
+| 別のマシンへの操作が 60 秒止まる（実測） | roger から patraqushe への ssh が、Tailscale SSH の check モードでブラウザでの承認を求め、対話できない接続は 60 秒で時間切れになった | 承認を待つ環境では、別のマシンへの `hc exec --on` も `hc get` も止まりうる。`hc-hub machines` は CLI の中で時間の上限を設けて打ち、届かなければ `sees_us` を `unknown` にして返す。hub の起動のたびには打たず、別のマシンとやりとりする前に打つ。link の相手へのガードが時間切れでエラーになったら、操作せずに止まる（止まる側に倒れる） |
+| 向こうのマシンからこちらが見えない（実測） | patraqushe で `hc machine add roger` しても、roger の `hc machine ls` は空だった。相手の hub がこちらへ返事を `hc send` できない | マシンの登録は片方向。`hc-hub machines` の `sees_us` が `no` なら、`next` に出る `hc machine add <このマシン>` を向こうで打ってもらう。打てないあいだは、link に `read`・`wait` を含め、`hc wait`・`hc read` で返事を拾う（[messaging.md](messaging.md)） |
+| 別のマシンへの `hc send --wait` が途中で切れる（実測） | `lost the line to roger during the call`（kind: unavailable）で戻ったが、メッセージは届いていて、相手のターンも最後まで進んでいた | 戻り値を未配送の証拠にしない。送り直す前に `hc read` で相手の画面を読む（二重に届けない） |
+| 別のマシンからのメッセージの差出人を宛先に使えない（実測） | タグが `<hc from="7628153dab51…/t1m">` のように、マシンの名前ではなくマシンの ID で出る | ID を `hc machine ls` の `id` と照らしてマシンの名前を引き、`patraqushe/t1m` の形で返す。guard と link の宛先も名前の形で書く |
+| 別のマシンの hub の依頼で link を張ろうとして止められる（実測） | 受けた側の Claude Code の auto mode が「Unsanctioned Communication」でコマンドを止めた | 想定どおりの動き。link はそのマシンの人の指示でだけ張る。止められたら別の手段に回らず、人に確かめる（[lanes.md](lanes.md)） |
 | 人が tab を閉じて worker が終わる | worker が `finished` で見つかる | 画面のラベルが付いたターミナルは、tab を閉じると終了する（spec）。終了した worker として扱い、台帳に `stop` を記録する |
 
 ## 運用固有の罠
@@ -49,3 +54,4 @@
 | 「確かめる」と「走らせる」を 1 コマンドに並べる | `pgrep ...; make test` で他の agent の実行と衝突する | 結果を読む前に走り始めるので、確かめていないのと同じ。別コマンドに分け、出力を読んでから走らせる。確かめた事実を次の実行に使い回さない |
 | merge 済みかを ancestry で判定 | `git rev-list --count origin/main..<branch>` が N 件で「未 merge」と出る | squash・rebase merge は祖先を切るので、merge 済みでも N 件になる。PR 側から引く: `gh pr list --state all --json number,headRefName,state,mergedAt`（`--head` は既定で open のみ） |
 | `2>/dev/null` 付きの照会が 0 件 | 「remote に無い」と読んで撤去などに進む | 「無い」と「訊けなかった（DNS・SSH の不通）」が同じ出力になる。0 件を不在の証拠にしない。エラー出力を落とさない |
+| core の再起動の後に `sync` が `replaced` だらけになる（未検証の見込み） | 再起動で全端末に新しい `created_ms` が付くので、`sync` はすべての worker を `replaced` と示すはず | 人に上げる。`adopt` し直すのは人が決めたときだけ。自動で adopt しない |

@@ -13,7 +13,13 @@ from hc_hub_lib.roster import (
     resolve_resident,
     resolve_worker,
 )
-from hc_hub_lib.spawn import SpawnError, find_tab, spawn_argv, start_hub
+from hc_hub_lib.spawn import (
+    SpawnError,
+    find_tab,
+    foreground_is_claude,
+    spawn_argv,
+    start_hub,
+)
 
 L = "hc-hub.lane"
 R = "hc-hub.role"
@@ -62,29 +68,180 @@ def worker(roster_path: Path, preset: str) -> Resolved:
 
 def test_start_hub_returns_self_labels(roster_path: Path) -> None:
     rs = load_roster(roster_path)
-    assert start_hub(rs, "be", "t5", []) == ["hc-hub.lane=be", "hc-hub.role=hub"]
+    assert start_hub(
+        rs, "be", "t5", [], now_ms=123, self_labels={}, foreground_is_claude=True
+    ) == [
+        "hc-hub.lane=be",
+        "hc-hub.role=hub",
+        "hc-hub.since=123",
+    ]
 
 
 def test_start_hub_refuses_second_hub(roster_path: Path) -> None:
     rs = load_roster(roster_path)
     with pytest.raises(SpawnError):
-        start_hub(rs, "be", "t5", [{"address": "t3", "state": "live"}])
+        start_hub(
+            rs,
+            "be",
+            "t5",
+            [{"address": "t3", "state": "live"}],
+            now_ms=1,
+            self_labels={},
+            foreground_is_claude=True,
+        )
 
 
 def test_start_hub_ignores_self_in_ls(roster_path: Path) -> None:
     rs = load_roster(roster_path)
-    assert start_hub(rs, "be", "t5", [{"address": "t5", "state": "live"}])
+    assert start_hub(
+        rs,
+        "be",
+        "t5",
+        [{"address": "t5", "state": "live"}],
+        now_ms=1,
+        self_labels={},
+        foreground_is_claude=True,
+    )
 
 
 def test_start_hub_ignores_finished_hub(roster_path: Path) -> None:
     rs = load_roster(roster_path)
-    assert start_hub(rs, "be", "t5", [{"address": "t3", "state": "finished"}])
+    assert start_hub(
+        rs,
+        "be",
+        "t5",
+        [{"address": "t3", "state": "finished"}],
+        now_ms=1,
+        self_labels={},
+        foreground_is_claude=True,
+    )
+
+
+def test_start_adds_since_label(roster_path: Path) -> None:
+    rs = load_roster(roster_path)
+    assert "hc-hub.since=123" in start_hub(
+        rs, "be", "t5", [], now_ms=123, self_labels={}, foreground_is_claude=True
+    )
+
+
+SESSION_A = "sess-a"
+
+
+def test_start_keeps_since_for_same_session(roster_path: Path) -> None:
+    rs = load_roster(roster_path)
+    mine = {
+        L: "be",
+        "hc-hub.since": "100",
+        "hc-hub.since-session": SESSION_A,
+        "claude.session": SESSION_A,
+    }
+    labels = start_hub(
+        rs, "be", "t5", [], now_ms=999, self_labels=mine, foreground_is_claude=True
+    )
+    assert "hc-hub.since=100" in labels
+    assert f"hc-hub.since-session={SESSION_A}" in labels
+
+
+@pytest.mark.parametrize(
+    "mine",
+    [
+        {L: "be", "hc-hub.since": "100", "hc-hub.since-session": "old",
+         "claude.session": SESSION_A},
+        {L: "be", "hc-hub.since": "100", "hc-hub.since-session": SESSION_A},
+        {L: "fe", "hc-hub.since": "100", "hc-hub.since-session": SESSION_A,
+         "claude.session": SESSION_A},
+        {L: "be", "claude.session": SESSION_A},
+    ],
+)  # fmt: skip
+def test_start_resets_since_for_new_session(
+    roster_path: Path, mine: dict[str, str]
+) -> None:
+    rs = load_roster(roster_path)
+    assert "hc-hub.since=999" in start_hub(
+        rs, "be", "t5", [], now_ms=999, self_labels=mine, foreground_is_claude=True
+    )
+
+
+def test_start_resets_since_when_foreground_is_not_claude(
+    roster_path: Path,
+) -> None:
+    rs = load_roster(roster_path)
+    mine = {
+        L: "be",
+        "hc-hub.since": "100",
+        "hc-hub.since-session": SESSION_A,
+        "claude.session": SESSION_A,
+    }
+    labels = start_hub(
+        rs, "be", "t5", [], now_ms=999, self_labels=mine, foreground_is_claude=False
+    )
+    assert "hc-hub.since=999" in labels
+
+
+@pytest.mark.parametrize(
+    ("terminal", "expected"),
+    [
+        ({"foreground": {"name": "claude", "argv": ["claude"]}}, True),
+        ({"foreground": {"name": "codex"}}, False),
+        ({"foreground": None}, False),
+        ({}, False),
+    ],
+)
+def test_foreground_is_claude(
+    terminal: dict[str, object],
+    *,
+    expected: bool,
+) -> None:
+    assert foreground_is_claude(terminal) is expected
+
+
+@pytest.mark.parametrize(
+    ("extra", "kept"),
+    [
+        ({"foreground": {"name": "claude"}}, True),
+        ({"foreground": {"name": "codex"}}, False),
+        ({"foreground": None}, False),
+        ({}, False),
+    ],
+)
+def test_cli_start_keeps_since_only_with_claude_foreground(
+    tmp_path: Path, roster_path: Path, extra: dict[str, object], *, kept: bool
+) -> None:
+    labels = {
+        "hc-hub.lane": "be",
+        "hc-hub.since": "100",
+        "hc-hub.since-session": SID,
+        "claude.session": SID,
+    }
+    hc = make_fake_hc(tmp_path, {"t5": {"labels": labels, **extra}}, [])
+    p = _start(roster_path, hc)
+    assert p.returncode == 0, p.stderr
+    assert ("hc-hub.since=100" in (tmp_path / "label.log").read_text()) is kept
+
+
+def test_start_ignores_remote_hubs(roster_path: Path) -> None:
+    rs = load_roster(roster_path)
+    remote = [{"address": "roger/t9k", "state": "live"}]
+    assert start_hub(
+        rs, "be", "t5", remote, now_ms=1, self_labels={}, foreground_is_claude=True
+    )
+
+
+def test_cli_start_ignores_remote_row_without_hc_get(
+    tmp_path: Path, roster_path: Path
+) -> None:
+    # roger/t9k は fake hc の get で失敗する。CLI が get を呼ばなければ通る
+    hc = make_fake_hc(tmp_path, {"t5": {"labels": {}}}, [{"address": "roger/t9k"}])
+    p = _start(roster_path, hc)
+    assert p.returncode == 0, p.stderr
 
 
 def test_start_hub_unknown_lane(roster_path: Path) -> None:
     rs = load_roster(roster_path)
     with pytest.raises(RosterError):
-        start_hub(rs, "nope", "t5", [])
+        start_hub(
+            rs, "nope", "t5", [], now_ms=1, self_labels={}, foreground_is_claude=True
+        )
 
 
 def test_spawn_argv_tab_adds_space_not_tab(roster_path: Path) -> None:
@@ -224,7 +381,18 @@ def test_cli_start_labels_self(tmp_path: Path, roster_path: Path) -> None:
         env_extra={"HC_TERMINAL_ID": "t5"},
     )
     assert p.returncode == 0, p.stderr
-    assert (tmp_path / "label.log").read_text() == "t5 hc-hub.lane=be hc-hub.role=hub\n"
+    log = (tmp_path / "label.log").read_text()
+    assert log.startswith("t5 hc-hub.lane=be hc-hub.role=hub hc-hub.since=")
+    assert "hc-hub.since-session=" not in log
+
+
+def test_cli_start_records_since_session(tmp_path: Path, roster_path: Path) -> None:
+    hc = make_fake_hc(tmp_path, {"t5": {"labels": {"claude.session": SID}}}, [])
+    p = _start(roster_path, hc)
+    assert p.returncode == 0, p.stderr
+    log = (tmp_path / "label.log").read_text()
+    assert "hc-hub.since=" in log
+    assert f"hc-hub.since-session={SID}" in log
 
 
 def test_cli_start_creates_state_dir(tmp_path: Path, roster_path: Path) -> None:
@@ -651,6 +819,9 @@ def test_cli_spawn_names_worker_when_response_has_no_address(
     p = _spawn_cli(tmp_path, roster_path, "--preset", "impl", run_response="{}")
     assert p.returncode == 2
     assert "be-impl-01" in p.stderr
+    assert "台帳に無い" in p.stderr
+    assert "人に片付けを頼む" in p.stderr
+    assert "自分で片付けない" in p.stderr
     assert not (tmp_path / "rename.log").exists()
 
 

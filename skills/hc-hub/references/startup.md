@@ -37,7 +37,7 @@ hc-hub spawn --lane <L> --preset <preset> --name <名前> --cwd <worktree の絶
 ```
 
 - `spawn` は、`spawn-argv` と同じ引数で argv を組み、シェルを通さずに `hc run` を打つ。応答の `address` を読み、配置が `tab` なら worker の tab に名前を付ける（下の「配置」）。出力は JSON 1 行で、`address`・`name`・`tab`（`hidden` なら `null`）・`command`・`template`
-- 終了コードが 0 でなければ起こせていない。`hc run` のあとに失敗したとき（応答が読めない・tab が見つからない・名前を付けられない）は、`spawn` が起こした worker を `hc kill` → `hc rm` で片付けてからエラーで止まる。片付けにも失敗したら、アドレスと片付けのコマンドをエラーに書くので、その worker を片付けて人に上げる。応答から address が読めなかったときは、名前を手がかりに `hc ls` で探して片付ける
+- 終了コードが 0 でなければ起こせていない。`hc run` のあとに失敗したとき（応答が読めない・tab が見つからない・名前を付けられない）は、`spawn` が起こした worker を `hc kill` → `hc rm` で片付けてからエラーで止まる。片付けにも失敗したら、アドレスと片付けのコマンドをエラーに書く。その worker は台帳に無い子なので、hub が打つ `kill`・`rm` はガードが通さない。エラーの文面を添えて、片付けを人に頼む。応答から address が読めなかったときも同じで、エラーに書かれた名前を添えて人に上げる
 - `spawn` は台帳に書かず、起動後の確認もしない。下の「起動後の確認」と「依頼が届いた後」は hub が行う
 - 依頼が `-` で始まるときは `--task="<最初の依頼>"` の形で渡す（`--task "-x"` はオプションと読まれて止まる）
 
@@ -112,6 +112,8 @@ herdr-app do tab.rename --id <tab id> --name <worker の名前>
 
 起動後は、状態の報告の有無と、依頼が届いたかを、次の順に確認する。省略しない。
 
+spawn してから `ledger append` で記録するまでの worker は、まだ台帳に無い。この間、ガードは worker を「自分の子」として扱い、`read`・`keys`・`send`・`wait` だけを通す（条件は [lanes.md](lanes.md) の「操作前のガード」）。画面を読む、信頼の確認に答える、依頼を送り直す、待つ、はこの範囲でできる。`kill`・`rm`・`label` は通らない。
+
 1. **起動後に待つ。** `hc-hub guard --op wait <t>` の後に `hc wait <t> --timeout 60` を打つ。待ち時間の 60 秒は設計者の判断で、hc の既定（180 秒）では起動直後の確認に長すぎるため。返った理由で分ける。
    - **状態の知らせ**（`working`・`done`・`blocked` など、`reason: status`）で返った → エージェントは状態を報告している。通常どおり進める。`blocked` なら [approvals.md](approvals.md) に従う
    - **`reason: timeout`** で返った → `hc get <t> --json` の `.status.state` を見る（`status` はオブジェクトで、`{"app":…,"msg":…,"state":"working"}` の形。`turn` は最初のターンが終わるまで 0 で、それが正常）。状態が報告されていれば（`null` でなければ）通常どおり進める。`null` のままなら `hc read <t>` で画面を読む
@@ -123,7 +125,7 @@ herdr-app do tab.rename --id <tab id> --name <worker の名前>
 
 状態が動かず、`hc read` の画面が準備待ち（信頼の確認など）なら、[approvals.md](approvals.md) に従って答えてから、`hc-hub guard --op send <t>` の後に `hc send <t> "<依頼>"` で依頼を送り直す。送り直しは 2 回までとする。
 
-使い切ったら、`hc-hub guard --op kill <t>` → `hc kill <t>`、`hc-hub guard --op rm <t>` → `hc rm <t>` で片付け、人に上げる（[escalation.md](escalation.md)）。記録の無い worker を残さない。
+使い切ったら、人に上げる（[escalation.md](escalation.md)）。台帳に無い子には `kill`・`rm` のガードが通らないので、hub は自分で片付けない。アドレスと名前、届かなかった経緯を書いて、片付けるかを人に決めてもらう。
 
 ## 依頼が届いた後
 
@@ -136,7 +138,7 @@ herdr-app do tab.rename --id <tab id> --name <worker の名前>
      --event spawn --preset <preset> --resolve [--brief <依頼ファイルのパス>]
    ```
 
-   `--resolve` は、記録する `command`（または `template`）を roster から解決する。`--preset` があれば preset を、無ければ `--name` を常駐 agent のエントリ名として解決する。手で写す形（`--command-json`・`--template`）も残っていて、`--resolve` とは同時に使えない。`--command-json` に渡すのは、台帳に記録する解決済みの `command`（`hc-hub resolve --lane <L> --preset <preset>` の出力の `command`）を JSON の配列にしたもので、`spawn-argv` の出力（`hc run` の引数）ではない。`template` で起こしたときは `--command-json` の代わりに `--template <名前>`。**記録に失敗したら、起こした worker を片付けて人に上げる。** 片付けは `hc-hub guard --op kill <t>` → `hc kill <t>`、`hc-hub guard --op rm <t>` → `hc rm <t>` の順で、guard を省かない。 台帳に無い worker は誰にも見えないまま残る
+   `--resolve` は、記録する `command`（または `template`）を roster から解決する。`--preset` があれば preset を、無ければ `--name` を常駐 agent のエントリ名として解決する。手で写す形（`--command-json`・`--template`）も残っていて、`--resolve` とは同時に使えない。`--command-json` に渡すのは、台帳に記録する解決済みの `command`（`hc-hub resolve --lane <L> --preset <preset>` の出力の `command`）を JSON の配列にしたもので、`spawn-argv` の出力（`hc run` の引数）ではない。`template` で起こしたときは `--command-json` の代わりに `--template <名前>`。**記録に失敗したら、人に上げる。** 台帳に無い子には `kill`・`rm` のガードが通らないので、hub は自分で片付けない。台帳に無い worker は誰にも見えないまま残るので、アドレス・名前・`ledger append` のエラーを書いて、片付けを人に頼む。起動そのものに失敗したときの片付けは、今までどおり `hc-hub spawn` が CLI の中で行う（上の「起動」）
 2. briefing を渡す（[briefing.md](briefing.md)）。briefing は最初の依頼に含めて渡すのが基本で、hub のアドレスを必ず書く。補う分は `hc send`。briefing は hub が書く。人間に書かせない。稼働途中の追加なら「現在の状態」入りの 8 ブロック版を使う
 3. 以後の監視と後始末は [messaging.md](messaging.md)
 
@@ -149,5 +151,5 @@ herdr-app do tab.rename --id <tab id> --name <worker の名前>
 ## 起動に関する注意
 
 - 自動起動は、command か template が解決できるエントリに限る。人間の確認は置かない。起動方法の無い agent を hub が勝手に作らない（両方ある・どちらも無いは roster の検証でエラー）
-- 起動に失敗した worker、または依頼が届かなかった worker は、送り直しの上限（2 回）を使い切ったら片付けて人に上げる。失敗した起動を握って別の経路で続けない
+- 起動に失敗した worker は `hc-hub spawn` が片付ける。依頼が届かなかった worker は、送り直しの上限（2 回）を使い切ったら人に上げる。失敗した起動を握って別の経路で続けない
 - 起動時に roster に無い名前・レーンを指定した場合は CLI が止まる。止まったら直さずに人に上げる

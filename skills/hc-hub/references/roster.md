@@ -123,7 +123,7 @@ lanes:
 3. 起動する（[startup.md](startup.md)）。稼働途中の参加なので「現在の状態」ブロックを含む 8 ブロック版の briefing を送る（[briefing.md](briefing.md)）
 4. 台帳に spawn を記録する（依頼が届いたと確認できてから）
 
-⛔ 記録せずに live にだけ追加しない。起こした worker は台帳に記録し、記録の無い worker を残さない。記録に失敗したら片付けて人に上げる。
+⛔ 記録せずに live にだけ追加しない。起こした worker は台帳に記録し、記録の無い worker を残さない。記録に失敗したら人に上げる。台帳に無い子には `kill`・`rm` のガードが通らないので、hub は自分で片付けない（[startup.md](startup.md)）。
 
 ## 交代時の仮名
 
@@ -178,14 +178,57 @@ hc-hub init --lane <L> --approval auto|manual \
 | `hc-hub residents --lane <L>` | レーンの常駐 agent 名を JSON 配列で出す |
 | `hc-hub ledger append --lane <L> --name <名> --address <t> --event spawn\|stop\|adopt --hub <hub のアドレス> [--preset …] [--command-json … \| --template … \| --resolve] [--brief …] [--hc <hc のパス>]` | 台帳へ 1 行追記する。`--resolve` は `command`・`template` を roster から解決する（`--preset` が無ければ `--name` を常駐 agent として）。自分が `<L>` の hub（`hc get` の自分のラベルが `hc-hub.lane=<L>` かつ `hc-hub.role=hub`）でなければエラー |
 | `hc-hub ledger list [--lane <L>]` | 台帳を JSON 配列で出す。`--lane` で絞れる。ファイルがまだ無ければ空 |
+| `hc-hub members` | 自分のレーンの仲間の一覧を JSON 配列で出す。ガードと同じ計算を使う（[lanes.md](lanes.md)） |
+| `hc-hub link <machine/t> --ops <op,...> --name <名>` | 別のマシンの hub を仲間に加え、台帳に `link` の行を書く。人の指示があるときだけ打つ |
+| `hc-hub unlink <machine/t>` | link を外し、台帳に `stop` の行を書く |
+| `hc-hub sync [--apply]` | 自分のレーンの台帳と、今動いている端末のずれを JSON で出す。`--apply` のときだけ、終わった仲間に `stop` を書く |
+| `hc-hub machines` | 登録したマシンごとに、こちらから届くかと、向こうからこちらが見えるかを JSON 配列で出す。必要なときに打つ診断 |
 
 起動・ガードの `hc-hub start`・`spawn`・`spawn-argv`・`guard`・`space`・`preflight` は [lanes.md](lanes.md) と [startup.md](startup.md)。
 
+### 仲間の一覧と、台帳のずれを見るコマンド
+
+`members`・`sync`・`link`・`unlink` は、自分がどれかのレーンの hub（`hc-hub start` を打った端末）でなければエラーで止まる。扱うのは自分のレーンだけで、`--lane` は持たない。
+
+**`hc-hub members`** の各要素は、`address`・`name`・`role`・`machine`（宛先の `/` の前。同じマシンなら `null`）・`ops`（許す操作）・`source`・`state`（`hc get` の値。読めなければ `unknown`）。`source` は `self`（自分）・`spawn`・`adopt`・`link`・`child`（台帳にまだ無い自分の子）のどれか。端末の同一性で外れた行や、前任の hub の記録で adopt していない行は一覧に入れず、`sync` で示す。
+
+**`hc-hub link <machine/t> --ops <op,...> --name <名>`** の決まり。
+
+- 宛先は `machine/t` の形に限る。同じマシンの相手は spawn か adopt で加える
+- 宛先が `hc get` で読めて、`state` が `live` で、`hc-hub.role=hub` を持つことを確かめる。別のマシンの worker を自分の worker のように扱わないため
+- そのときの相手の `created_ms` を行に書く。ガードは、相手の今の `created_ms` がこれと一致することを毎回確かめる
+- `--ops` に使えるのは `send`・`read`・`wait` だけ（カンマ区切り）。`--name` は必須で、worker の名前と同じ規則（`^[a-z0-9_-]{1,32}$`）に従う
+- 同じ宛先がすでに仲間なら（どの由来でも）エラー
+
+**`hc-hub unlink <machine/t>`** は、宛先の最後の行が `link` でなければエラーにする（spawn・adopt の相手を unlink で外さない）。宛先が今は見えなくても書ける。マシンが落ちていても外せるようにするため。
+
+**`hc-hub sync`** は、既定では台帳に書かない。出力は `findings`（ずれの項目の配列）と `applied`（`--apply` で stop を書いた宛先）。各項目は `kind`・`address`・`name`・`detail`（理由）・`next`（次に打つこと）を持つ。
+
+| `kind` | 中身 | 次に打つこと |
+|---|---|---|
+| `ended` | 自分が spawn・adopt した仲間が、live でない、または見つからない | `hc-hub sync --apply` で `stop` を書く。端末の `rm` は、stop を書いた後でもガードの片付けの例外で通る（同じマシンの端末だけ） |
+| `replaced` | 台帳の行より後に作られた端末が、同じ宛先にいる | 人に上げる |
+| `unadopted` | 前任の hub の記録、または自分の在任の開始より前の行で、まだ adopt していない | 引き継ぐかを hub が判断する。live でなくても、片付ける前に `adopt` を記録する（[context-and-handover.md](context-and-handover.md)） |
+| `unlisted` | `hc ls --label hc-hub.lane=<L>` に出るが、台帳の仲間でも自分でも自分の子でもない端末 | 人に上げる。自動で adopt しない |
+| `link_unreachable` | link の相手が読めない、live でない、hub でなくなった、または `created_ms` が記録と違う | 人の判断で `unlink` する。マシンが一時的に切れているだけのことがあるので、`--apply` でも `stop` を書かない |
+| `mislabeled` | 自分の記録で live なのに、`hc-hub.lane` のラベルが自分のレーンと違う | 人に上げる |
+| `unreadable` | 台帳の仲間の端末はあるが、`hc get` の応答を読めない（形が崩れている） | 人に上げる。状態が分からないので、`--apply` でも `stop` を書かない |
+
+`--apply` が書くのは `ended` の `stop` だけ。ほかの種類は表示するだけである。
+
+`sync` は、端末が見つからないことによる `hc get` の失敗を、時間切れも含めて `ended` として扱う。応答の形が崩れているときだけは `unreadable` になる。マシンが遅いときは、`--apply` の前に `hc get` で確かめる。誤って stop を書いた worker は、`adopt` で戻せる。
+
+Claude などの worker は、作業を終えて `done` になっても live のまま残る。そのため `ended` は、作業が終わっただけでは出ない。worker の停止は、これまでどおり kill → rm → `ledger append --event stop` の順で行う（[messaging.md](messaging.md)）。`ended` は、kill や rm の後に stop を書き忘れた端末や、人が tab を閉じて終わった端末を拾うためのものである。
+
+**`hc-hub machines`** は `hc machine ls` の各マシンについて、`name`・`state`（こちらから届くか）・`sees_us`（向こうからこちらが見えるか。`yes`・`no`・`unknown`）を出す。`sees_us` は、CLI が `hc exec --on <m> hc machine ls --json` を引数を固定して打ち、向こうの一覧にこのマシンがあるかで決める。届かない・時間切れなら `unknown`。`no` なら `next` に、向こうで打つ `hc machine add <このマシン>` を添える。`HC_TERMINAL_ID` は要らず、台帳にも書かない。hub の起動のたびには打たない。Tailscale SSH の check モードの環境では、打つたびにブラウザでの承認か時間切れを待つことになるため（[failure-modes.md](failure-modes.md)）。
+
 ## 台帳（ledger）
 
-hub が起動・停止・引き継ぎのたびに 1 行の JSON を追記する。項目は `ts`・`lane`・`name`・`address`・`event`・`hub`・`preset`・`command`・`template`・`brief` で、過不足があれば読み込みでエラー。
+hub が起動・停止・引き継ぎ・link のたびに 1 行の JSON を追記する。項目は `ts`・`lane`・`name`・`address`・`event`・`hub`・`preset`・`command`・`template`・`brief` で、過不足があれば読み込みでエラー。`link` の行だけは、これに `ops` と `created_ms` を足す。
 
-- `event` は `spawn`・`stop`・`adopt` のいずれか。`spawn` は `command` か `template` のちょうど一方を持つ。どの event でも両方は持てない
+- `event` は `spawn`・`stop`・`adopt`・`link` のいずれか。`spawn` は `command` か `template` のちょうど一方を持つ。どの event でも両方は持てない。`link` の行は `command`・`template` が `null` でよい
+- `ops`（文字列のリスト）と `created_ms`（整数）は `link` の行だけに書く。`ops` は `send`・`read`・`wait` の部分集合で、空はエラー。`link` の行にどちらかが無い、または `link` 以外の行にどちらかがあれば、読み込みでエラー
+- `ts` は ISO 8601 の文字列で、ミリ秒まで書く。秒までしか無い古い行も読める。ガードが在任の開始や `created_ms` と比べるとき、秒の行だけは秒に切り捨てて比べる
 - 行は `\n` だけで区切る。余分なキーのある行も不正
 - `ledger:` は必須。無ければ roster の検証でエラー。パスは roster ファイルのあるディレクトリ基準で、全レーンで 1 つを共有し、各行にレーンを書く。プロジェクト側に置く非追跡のファイルを想定する
 - ファイルがまだ無いのは clone 直後の正常な状態なので、最初の追記で作る。親ディレクトリが無い・書き込めない場合はエラー
@@ -194,7 +237,11 @@ hub が起動・停止・引き継ぎのたびに 1 行の JSON を追記する�
 - `ledger append` は roster に無いレーンを拒否する
 - `ledger append` は、自分（`HC_TERMINAL_ID`）のラベルが `hc-hub.lane` = `--lane` かつ `hc-hub.role=hub` でなければ拒否する。他レーンの hub や worker が台帳に書けないようにするため
 - `ledger append` は、`--name`・`--address`・`--hub` が空文字列ならエラー。`--command-json` は空でない文字列のリスト（空要素もエラー）。`--preset` は roster に定義された preset でなければエラー
-- 追記に失敗したら、その操作をエラーとして止める。spawn の記録に失敗したときは、起こした worker を片付けてから人に上げる
+- `ledger append --address` は `/` を含む値を拒否する。spawn・adopt・stop は同じマシンの端末の記録で、ガードは `hc get` が返す `t7` の形で引くため
+- `ledger append --event` に `link` は無い。`link` の行は `hc-hub link` だけが書く
+- 追記に失敗したら、その操作をエラーとして止める。spawn の記録に失敗したときは、起こした worker を片付けずに人に上げる（[startup.md](startup.md)）
+
+**版をそろえてから link を使う。** 古い版の hc-hub は、読めない行が 1 つでもあると台帳全体を読めない。`link` の行が 1 つでもあると、採番や交代の仮名づけも止まる。link を使う前に、同じ台帳を共有するすべてのレーンの hc-hub を新しい版にそろえる。
 
 ## チェックアウトとパスの基準
 

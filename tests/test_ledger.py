@@ -11,7 +11,13 @@ import yaml
 from _paths import SCRIPT
 from fake_hc import make_fake_hc
 from fake_hc import run_cli as fake_run_cli
-from hc_hub_lib.ledger import LedgerError, LedgerEvent, append_event, read_events
+from hc_hub_lib.ledger import (
+    LedgerError,
+    LedgerEvent,
+    append_event,
+    event_dict,
+    read_events,
+)
 
 EV = LedgerEvent(
     ts="2026-10-31T00:00:00+00:00",
@@ -178,9 +184,10 @@ def _append_cli(
     overrides: dict[str, str | None],
     *extra: str,
 ) -> subprocess.CompletedProcess[str]:
-    hc = make_fake_hc(
-        roster.parent, {} if labels is None else {"t5": {"labels": labels}}, []
-    )
+    terminals: dict[str, dict[str, object]] = {"tab:1": {}}
+    if labels is not None:
+        terminals["t5"] = {"labels": labels}
+    hc = make_fake_hc(roster.parent, terminals, [])
     values: dict[str, str | None] = {
         "--lane": "be",
         "--name": "w",
@@ -199,7 +206,7 @@ def _append_cli(
 
 def _append(roster: Path, lane: str, name: str, *extra: str) -> None:
     labels = {"hc-hub.lane": lane, "hc-hub.role": "hub"}
-    hc = make_fake_hc(roster.parent, {"t5": {"labels": labels}}, [])
+    hc = make_fake_hc(roster.parent, {"t5": {"labels": labels}, "tab:1": {}}, [])
     p = fake_run_cli(
         "ledger", "append", "--roster", str(roster), "--hc", str(hc),
         "--lane", lane, "--name", name, "--address", "tab:1",
@@ -418,3 +425,189 @@ def test_cli_append_resolve_conflicts_with_command_json(tmp_path: Path) -> None:
     p = _append_cli(roster, HUB_LABELS, {"--preset": "impl"}, "--resolve")
     assert p.returncode == 2
     assert not (tmp_path / "ledger.jsonl").exists()
+
+
+LINK = LedgerEvent(
+    ts="2026-12-05T10:00:00.123+00:00",
+    lane="be",
+    name="ubuntu",
+    address="roger/t9k",
+    event="link",
+    hub="t1m",
+    preset=None,
+    command=None,
+    template=None,
+    brief=None,
+    ops=("send", "read"),
+    created_ms=1796439482338,
+)
+
+
+def test_link_row_round_trip(tmp_path: Path) -> None:
+    p = tmp_path / "l.jsonl"
+    append_event(p, LINK)
+    row = json.loads(p.read_text())
+    assert row["ops"] == ["send", "read"]
+    assert row["created_ms"] == 1796439482338
+    assert read_events(p) == [LINK]
+
+
+def test_old_rows_still_parse(tmp_path: Path) -> None:
+    p = tmp_path / "l.jsonl"
+    append_event(p, EV)
+    assert "ops" not in json.loads(p.read_text())
+    assert "created_ms" not in json.loads(p.read_text())
+    assert read_events(p)[0].ops is None
+
+
+@pytest.mark.parametrize("drop", ["ops", "created_ms"])
+def test_link_row_requires_ops_and_created_ms(tmp_path: Path, drop: str) -> None:
+    row = event_dict(LINK)
+    del row[drop]
+    p = tmp_path / "l.jsonl"
+    p.write_text(json.dumps(row) + "\n")
+    with pytest.raises(LedgerError, match="1 行目が不正"):
+        read_events(p)
+
+
+def test_non_link_row_with_ops_is_error(tmp_path: Path) -> None:
+    row = event_dict(EV)
+    row["ops"] = ["send"]
+    p = tmp_path / "l.jsonl"
+    p.write_text(json.dumps(row) + "\n")
+    with pytest.raises(LedgerError, match="1 行目が不正"):
+        read_events(p)
+
+
+def test_link_created_ms_must_be_int(tmp_path: Path) -> None:
+    for bad in (True, "1", 1.5):
+        row = event_dict(LINK)
+        row["created_ms"] = bad
+        p = tmp_path / "l.jsonl"
+        p.write_text(json.dumps(row) + "\n")
+        with pytest.raises(LedgerError, match="1 行目が不正"):
+            read_events(p)
+
+
+@pytest.mark.parametrize("ops", [(), ("kill",), ("send", "kill")])
+def test_link_ops_must_be_nonempty_subset(ops: tuple[str, ...]) -> None:
+    with pytest.raises(LedgerError):
+        replace(LINK, ops=ops)
+
+
+def test_link_row_needs_no_command() -> None:
+    assert LINK.command is None
+    assert LINK.template is None
+
+
+def test_cli_append_rejects_link_event(tmp_path: Path) -> None:
+    p = _append_cli(_roster(tmp_path), {**HUB_LABELS}, {"--event": "link"})
+    assert p.returncode == 2
+    assert "invalid choice" in p.stderr
+
+
+def test_cli_append_rejects_remote_address(tmp_path: Path) -> None:
+    p = _append_cli(_roster(tmp_path), {**HUB_LABELS}, {"--address": "roger/t7"})
+    assert p.returncode == 2
+    assert "--address" in p.stderr
+
+
+def test_cli_list_omits_link_only_fields(tmp_path: Path) -> None:
+    roster = _roster(tmp_path)
+    _append(roster, "be", "w1", "--command-json", '["claude"]')
+    rows = _list(roster)
+    assert "ops" not in rows[0]
+    assert "created_ms" not in rows[0]
+    assert str(rows[0]["ts"]).count(".") == 1
+
+
+def test_cli_append_stores_canonical_address(tmp_path: Path) -> None:
+    roster = _roster(tmp_path)
+    hc = make_fake_hc(
+        tmp_path,
+        {"t5": {"labels": HUB_LABELS}, "worker": {"address": "t8"}},
+        [],
+    )
+    p = fake_run_cli(
+        "ledger", "append", "--roster", str(roster), "--hc", str(hc),
+        "--lane", "be", "--name", "w", "--address", "worker",
+        "--event", "spawn", "--hub", "t5", "--command-json", '["claude"]',
+        env_extra={"HC_TERMINAL_ID": "t5"},
+    )  # fmt: skip
+    assert p.returncode == 0, p.stderr
+    rows = json.loads(fake_run_cli("ledger", "list", "--roster", str(roster)).stdout)
+    assert [r["address"] for r in rows] == ["t8"]
+
+
+def test_cli_append_unresolvable_address_writes_nothing(tmp_path: Path) -> None:
+    p = _append_cli(_roster(tmp_path), HUB_LABELS, {"--address": "nowhere"})
+    assert p.returncode == 2
+    assert p.stderr.startswith("hc-hub:")
+    assert not (tmp_path / "ledger.jsonl").exists()
+
+
+def _stop_cli(
+    tmp_path: Path, typed: str, terminals: dict[str, dict[str, Any]] | None = None
+) -> subprocess.CompletedProcess[str]:
+    roster = _roster(tmp_path)
+    hc = make_fake_hc(tmp_path, {"t5": {"labels": HUB_LABELS}, **(terminals or {})}, [])
+    return fake_run_cli(
+        "ledger", "append", "--roster", str(roster), "--hc", str(hc),
+        "--lane", "be", "--name", "w", "--address", typed,
+        "--event", "stop", "--hub", "t5",
+        env_extra={"HC_TERMINAL_ID": "t5"},
+    )  # fmt: skip
+
+
+def _seed(tmp_path: Path, rows: list[tuple[str, str, str]]) -> None:
+    roster = _roster(tmp_path)
+    with (tmp_path / "ledger.jsonl").open("w") as f:
+        for name, addr, event in rows:
+            f.write(
+                json.dumps(
+                    {
+                        "ts": "2026-12-05T00:00:00+00:00",
+                        "lane": "be",
+                        "name": name,
+                        "address": addr,
+                        "event": event,
+                        "hub": "t5",
+                        "preset": None,
+                        "command": ["x"] if event == "spawn" else None,
+                        "template": None,
+                        "brief": None,
+                    }
+                )
+                + "\n"
+            )
+    assert roster.exists()
+
+
+def _stored(tmp_path: Path) -> list[str]:
+    roster = tmp_path / ".hc-hub.yml"
+    rows = json.loads(fake_run_cli("ledger", "list", "--roster", str(roster)).stdout)
+    return [r["address"] for r in rows if r["event"] == "stop"]
+
+
+def test_cli_stop_accepts_ledger_address_without_hc_get(tmp_path: Path) -> None:
+    _seed(tmp_path, [("w", "t8", "spawn")])
+    p = _stop_cli(tmp_path, "t8")
+    assert p.returncode == 0, p.stderr
+    assert _stored(tmp_path) == ["t8"]
+
+
+def test_cli_stop_maps_name_through_ledger_not_live_terminal(tmp_path: Path) -> None:
+    _seed(tmp_path, [("w", "t8", "spawn")])
+    # 名前 w は rm の後に別の live な端末 t99 に付いている
+    p = _stop_cli(tmp_path, "w", {"w": {"address": "t99"}})
+    assert p.returncode == 0, p.stderr
+    assert _stored(tmp_path) == ["t8"]
+
+
+def test_cli_stop_unknown_or_ambiguous_value_refused(tmp_path: Path) -> None:
+    _seed(tmp_path, [("w", "t8", "spawn"), ("w", "t9", "spawn")])
+    for typed in ("nowhere", "w"):
+        p = _stop_cli(tmp_path, typed, {"nowhere": {"address": "t99"}})
+        assert p.returncode == 2
+        assert "tN" in p.stderr
+    assert _stored(tmp_path) == []

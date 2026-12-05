@@ -4,7 +4,10 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any, Literal, cast
 
-EVENTS = ("spawn", "stop", "adopt")
+EVENTS = ("spawn", "stop", "adopt", "link")
+APPEND_EVENTS = ("spawn", "stop", "adopt")
+LINK_OPS: frozenset[str] = frozenset({"send", "read", "wait"})
+LINK_ONLY_FIELDS = ("ops", "created_ms")
 APPEND_MODE = 0o644
 
 
@@ -18,14 +21,26 @@ class LedgerEvent:
     lane: str
     name: str
     address: str
-    event: Literal["spawn", "stop", "adopt"]
+    event: Literal["spawn", "stop", "adopt", "link"]
     hub: str
     preset: str | None
     command: tuple[str, ...] | None
     template: str | None
     brief: str | None
+    ops: tuple[str, ...] | None = None
+    created_ms: int | None = None
 
     def __post_init__(self) -> None:
+        if self.event == "link":
+            if self.ops is None or self.created_ms is None:
+                msg = "link には ops と created_ms が要る"
+                raise LedgerError(msg)
+            if not self.ops or not set(self.ops) <= LINK_OPS:
+                msg = f"ops は {sorted(LINK_OPS)} の空でない部分集合（{self.ops!r}）"
+                raise LedgerError(msg)
+        elif self.ops is not None or self.created_ms is not None:
+            msg = "ops と created_ms は link の行だけが持つ"
+            raise LedgerError(msg)
         if self.command is not None and self.template is not None:
             msg = "command と template は同時に持てない"
             raise LedgerError(msg)
@@ -34,9 +49,17 @@ class LedgerEvent:
             raise LedgerError(msg)
 
 
+def event_dict(ev: LedgerEvent) -> dict[str, Any]:
+    row = asdict(ev)
+    for key in LINK_ONLY_FIELDS:
+        if row[key] is None:
+            del row[key]
+    return row
+
+
 def append_event(path: Path, ev: LedgerEvent) -> None:
     # 複数レーンの hub が同時に追記する。1 行を 1 回の write で書かないと行が混ざる
-    data = (json.dumps(asdict(ev), ensure_ascii=False) + "\n").encode("utf-8")
+    data = (json.dumps(event_dict(ev), ensure_ascii=False) + "\n").encode("utf-8")
     try:
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, APPEND_MODE)
     except OSError as e:
@@ -80,15 +103,37 @@ def _command(row: dict[str, Any]) -> tuple[str, ...] | None:
     return tuple(cast("list[str]", value))
 
 
+def _ops(row: dict[str, Any]) -> tuple[str, ...] | None:
+    if "ops" not in row:
+        return None
+    value = row["ops"]
+    if not isinstance(value, list) or not all(isinstance(o, str) for o in value):
+        msg = "ops は文字列のリスト"
+        raise ValueError(msg)
+    return tuple(cast("list[str]", value))
+
+
+def _created_ms(row: dict[str, Any]) -> int | None:
+    if "created_ms" not in row:
+        return None
+    value = row["created_ms"]
+    if not isinstance(value, int) or isinstance(value, bool):
+        msg = "created_ms は整数"
+        raise ValueError(msg)  # noqa: TRY004
+    return value
+
+
 def _parse(line: str) -> LedgerEvent:
     row = json.loads(line)
     if not isinstance(row, dict):
         msg = "JSON オブジェクトではない"
         raise TypeError(msg)
     row = cast("dict[str, Any]", row)
-    expected = {f.name for f in fields(LedgerEvent)}
-    if set(row) != expected:
-        msg = f"項目が一致しない（過不足: {sorted(set(row) ^ expected)}）"
+    required = {f.name for f in fields(LedgerEvent)} - set(LINK_ONLY_FIELDS)
+    allowed = required | set(LINK_ONLY_FIELDS)
+    if not required <= set(row) or not set(row) <= allowed:
+        diff = sorted((set(row) ^ required) - set(LINK_ONLY_FIELDS))
+        msg = f"項目が一致しない（過不足: {diff}）"
         raise ValueError(msg)
     event = row.get("event")
     if event not in EVENTS:
@@ -105,6 +150,8 @@ def _parse(line: str) -> LedgerEvent:
         command=_command(row),
         template=_optional_str(row, "template"),
         brief=_optional_str(row, "brief"),
+        ops=_ops(row),
+        created_ms=_created_ms(row),
     )
 
 

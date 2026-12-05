@@ -48,6 +48,11 @@ lanes:
 
 hub にするエージェントで skill を呼び出すと、最初に `hc-hub preflight` で前提を検査し、`hc-hub validate` → `hc-hub start --lane <レーン名>` で hub になる。スキーマの詳細は [roster.md](../skills/hc-hub/references/roster.md)。
 
+## 版を上げるときの注意
+
+- **版を上げたら `hc-hub start` を打ち直す。** 仲間の一覧を入れた版から、hub のガードは在任の開始 `hc-hub.since` のラベルを求める。古い版で start した hub にはこのラベルが無いので、ガードがエラーで止まる。打ち直すと since は今の時刻になり、それまでに自分が起こした worker は仲間から外れる。続けて使う worker は `hc-hub ledger append --event adopt` で記録し直す
+- **link を使う前に、台帳を共有する全レーンの hc-hub をそろえる。** 古い版は、`link` の行が 1 つでもある台帳を読めない（採番や交代の仮名づけも止まる）。`hc-hub link` を打つ前に、同じ台帳を使うすべてのレーンの hc-hub を新しい版に上げる
+
 ## 試運転のサンプル
 
 [examples/hc-hub-demo/](../examples/hc-hub-demo/README.md) は、hc-hub を実機で一通り動かすための小さなプロジェクト。レーン `demo` の hub が worktree を作って worker（Claude）に関数を 1 つ実装させ、reviewer（opencode）にレビューさせる。台帳や argv は `examples/hc-hub-demo/.hc-hub/`（git の管理外）に置かれる。前提と流れは同ディレクトリの README を参照。

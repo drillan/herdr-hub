@@ -3,8 +3,9 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from hc_hub_lib.guard import HUB_ROLE, LANE, ROLE, check_placement_tab
+from hc_hub_lib.guard import HUB_ROLE, LANE, ROLE, SESSION, check_placement_tab
 from hc_hub_lib.hc_client import hc_json, run_hc
+from hc_hub_lib.members import SINCE, SINCE_SESSION, is_remote
 from hc_hub_lib.roster import NAME_PATTERN, Resolved, Roster, RosterError
 
 STATE_DIR = ".hc-hub"
@@ -28,11 +29,15 @@ def ensure_state_dir(roster: Roster) -> Path:
     return path
 
 
-def start_hub(
+def start_hub(  # noqa: PLR0913
     roster: Roster,
     lane: str,
     self_address: str,
     ls_hubs: Sequence[Mapping[str, Any]],
+    *,
+    now_ms: int,
+    self_labels: Mapping[str, str],
+    foreground_is_claude: bool,
 ) -> list[str]:
     if lane not in roster.lanes:
         msg = f"未知のレーン {lane!r}（roster: {roster.path}）"
@@ -40,12 +45,44 @@ def start_hub(
     others = [
         h["address"]
         for h in ls_hubs
-        if h.get("state") == "live" and h.get("address") != self_address
+        if h.get("state") == "live"
+        and h.get("address") != self_address
+        and not is_remote(str(h.get("address")))
     ]
     if others:
         msg = f"レーン {lane} にはすでに live な hub がいる: {', '.join(others)}"
         raise SpawnError(msg)
-    return [f"{LANE}={lane}", f"{ROLE}=hub"]
+    session = self_labels.get(SESSION, "")
+    since = str(now_ms)
+    if foreground_is_claude:
+        since = _kept_since(self_labels, lane, session) or since
+    labels = [f"{LANE}={lane}", f"{ROLE}=hub", f"{SINCE}={since}"]
+    if session:
+        # 空の値のラベルは付けない。claude.session が無ければ since は保たれない
+        labels.append(f"{SINCE_SESSION}={session}")
+    return labels
+
+
+def _kept_since(self_labels: Mapping[str, str], lane: str, session: str) -> str | None:
+    # 同じレーン・同じセッションの打ち直し（restore を含む）は since を保つ。
+    # 後任は端末が同じでもセッションが違うので、新しい since になる。
+    # claude.session は消えないので、前面が Claude でない後任は呼び出し側で除く
+    since = self_labels.get(SINCE)
+    if (
+        since is not None
+        and since.isdecimal()
+        and session
+        and self_labels.get(LANE) == lane
+        and self_labels.get(SINCE_SESSION) == session
+    ):
+        return since
+    return None
+
+
+def foreground_is_claude(terminal: Mapping[str, Any]) -> bool:
+    # foreground は端末の起動直後に null になりうる。null・欠落は claude でない
+    fg = terminal.get("foreground")
+    return isinstance(fg, dict) and fg.get("name") == "claude"
 
 
 def require_lane_hub(self_labels: Mapping[str, str], lane: str) -> None:
