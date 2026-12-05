@@ -463,7 +463,7 @@ def _unreadable_finding(f: Finding) -> Finding:
         return f
     return dataclasses.replace(
         f,
-        kind="mislabeled",
+        kind="unreadable",
         detail="hc get の応答を読めず、端末の状態が分からない",
         next=NEXT_HUMAN,
     )

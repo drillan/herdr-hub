@@ -23,7 +23,13 @@ NEXT_UNLINK = "人の判断で hc-hub unlink"
 @dataclass(frozen=True)
 class Finding:
     kind: Literal[
-        "ended", "replaced", "unadopted", "unlisted", "link_unreachable", "mislabeled"
+        "ended",
+        "replaced",
+        "unadopted",
+        "unlisted",
+        "link_unreachable",
+        "mislabeled",
+        "unreadable",
     ]
     address: str
     name: str | None

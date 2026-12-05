@@ -570,5 +570,5 @@ def test_cli_sync_apply_does_not_stop_unreadable_view(tmp_path: Path) -> None:
     assert p.returncode == 0, p.stderr
     out = json.loads(p.stdout)
     assert out["applied"] == []
-    assert all(f["kind"] != "ended" for f in out["findings"])
+    assert [f["kind"] for f in out["findings"]] == ["unreadable"]
     assert len(ledger_rows(tmp_path)) == 1

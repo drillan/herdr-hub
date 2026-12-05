@@ -212,6 +212,7 @@ hc-hub init --lane <L> --approval auto|manual \
 | `unlisted` | `hc ls --label hc-hub.lane=<L>` に出るが、台帳の仲間でも自分でも自分の子でもない端末 | 人に上げる。自動で adopt しない |
 | `link_unreachable` | link の相手が読めない、live でない、hub でなくなった、または `created_ms` が記録と違う | 人の判断で `unlink` する。マシンが一時的に切れているだけのことがあるので、`--apply` でも `stop` を書かない |
 | `mislabeled` | 自分の記録で live なのに、`hc-hub.lane` のラベルが自分のレーンと違う | 人に上げる |
+| `unreadable` | 台帳の仲間の端末はあるが、`hc get` の応答を読めない（形が崩れている） | 人に上げる。状態が分からないので、`--apply` でも `stop` を書かない |
 
 `--apply` が書くのは `ended` の `stop` だけ。ほかの種類は表示するだけである。
 

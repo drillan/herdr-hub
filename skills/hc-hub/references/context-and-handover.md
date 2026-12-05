@@ -92,7 +92,7 @@ hub 自身の交代は人が手で行う。前任が引き継ぎを書いてか�
 3. 前任の hub の記録と、自分の在任の開始より前の記録（`unadopted`）は、後任が adopt するまで仲間でない。ガードは `read` も `kill` も通さないので、引き継ぐかは台帳の行と前任の引き継ぎで判断する
 4. 台帳にあるもの（`unadopted`）は、引き継ぐなら `hc-hub ledger append --lane <L> --name <名前> --address <t> --hub "$HC_TERMINAL_ID" --event adopt` で記録する。引き継がないものも、まず同じ `--event adopt` を記録して自分の仲間にしてから、`hc kill` → `hc rm` で片付け、最後に `--event stop` を記録する。前任の記録のままでは仲間でないので、`kill` がガードで止まる。端末がもう live でなければ、adopt の後は `rm` だけでよい。どれを引き継ぐかは hub が判断し、判断できなければ人に尋ねる
 5. 自分の記録で終わった仲間（`ended`）は、`hc-hub sync --apply` で stop を書き、`hc-hub guard --op rm <t>` の後に `hc rm <t>` で片付ける（宛先が見つからなければ `rm` は要らない）
-6. ラベルはあるのに台帳に無い worker（`unlisted`）、別の端末に替わった宛先（`replaced`）、ラベルが合わない自分の端末（`mislabeled`）は、引き継がずに人に上げる。見えない link 先（`link_unreachable`）は、外すかを人に尋ね、人の判断で `hc-hub unlink <machine/t>` を打つ
+6. ラベルはあるのに台帳に無い worker（`unlisted`）、別の端末に替わった宛先（`replaced`）、ラベルが合わない自分の端末（`mislabeled`）、応答を読めない端末（`unreadable`）は、引き継がずに人に上げる。見えない link 先（`link_unreachable`）は、外すかを人に尋ね、人の判断で `hc-hub unlink <machine/t>` を打つ
 7. 終えたら `hc-hub sync` をもう一度打ち、残った項目が人に上げたものだけであることを確かめる
 
 ### 引き継いだ worker の見張り
