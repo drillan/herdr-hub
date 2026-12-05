@@ -94,6 +94,10 @@
 
 `since` より前の `spawn`・`adopt` の行は、宛先が同じでも、自分が新しく `adopt` するまで仲間にしない。
 
+同じ hub が `hc-hub start` を打ち直したとき（版を上げた後、hc-session の restore で再開した後）に since が新しくなると、自分の worker まで仲間から外れる。そこで `start` は、同じレーンの `hc-hub.since` があり、一緒に残す `hc-hub.since-session` が今の `claude.session`（hc-session が付ける）と一致するときは、since を保つ（設計者の判断、計画のレビューを受けて）。セッションが違う、または `claude.session` が無いときは新しい since にする。同じ端末で後任が起きた場合はセッションが違うので、前任の記録と見分けられる。
+
+版を上げた直後の hub には since がまだ無いので、ガードは `hc-hub start` の打ち直しを求める。打ち直すと since は今の時刻になり、それまでの自分の spawn の行は仲間から外れる。版を上げたら、続けて使う worker を `adopt` し直す（リリースの注記に書く）。
+
 ### 起動直後の扱い
 
 台帳には、依頼が届いたと確認できてから書く（startup.md）。その確認の間（spawn の直後から `ledger append` まで）、hub は worker の画面を読み、信頼の確認に答える。台帳だけを根拠にすると、この間の操作がガードで止まる。
@@ -138,6 +142,8 @@
 ## 交代と片付けの順序
 
 worker の交代の手順（context-and-handover.md の手順 4・5）は、今は「stop を記録 → kill → rm」の順である。stop を書いた時点で仲間から外れ、後の kill・rm・label がガードで止まる。起動時の点検（同じ文書の手順 4）の「kill → rm → stop」にそろえ、**片付けてから stop を書く**順に改める。ラベルを外す手順（label）も stop の前に行う。
+
+起動時の点検で、前任の hub の worker を引き継がずに片付けるときも、まず `adopt` を記録して自分の仲間にしてから kill → rm → stop の順で行う（設計者の判断、計画のレビューを受けて）。前任の記録のままでは仲間でないので、kill がガードで止まる。adopt は「この worker の扱いを自分が引き受けた」という記録で、片付けもその扱いの一つである。
 
 ## サブコマンド
 
@@ -204,6 +210,7 @@ link を外し、台帳に `stop` の行を書く。宛先の最後の行が `li
 - **互換性**：今の `read_events` は 1 行でも読めない行があると台帳全体を読めなくなるので、古い版の hc-hub は link の行が 1 つでもあると台帳を読めない（採番や交代の仮名づけも止まる）。link を使う前に、同じ台帳を共有するすべてのレーンの hc-hub を新しい版にそろえる。このことを roster.md と README のリリースの注記に書く
 - `link` の行は `command`・`template` が null でよい（`spawn` の「command か template が要る」は `spawn` だけの規則のまま）
 - `ledger append --event` には `link` を足さない。`link` の行は `hc-hub link` だけが書く
+- `ledger append --address` は `/` を含む値を拒否する。spawn・adopt・stop は同じマシンの端末の記録で、ガードは `hc get` が返す `t7` の形で引くため
 
 ## 文書の変更
 
@@ -231,6 +238,9 @@ link を外し、台帳に `stop` の行を書く。宛先の最後の行が `li
 - 他レーンの hub への send に、宛先のレーンが自分と違うことと、同じマシンであることの検査を足す
 - `machines` は必要なときに打つ診断にし、`hc exec --on` は CLI の中で引数を固定して打つ
 - link の `--name` は必須で、worker の名前と同じ規則に従う
+- 同じ hub が `start` を打ち直したときは、同じ `claude.session` なら since を保つ（`hc-hub.since-session` で照合する）
+- 引き継がない前任の worker も、adopt してから片付ける
+- `members`・`sync`・`start` は、`hc ls --label` が返す別のマシンの端末を `hc get` の前に除く（別のマシンの hub が同じレーン名を使っていても止まらないため）
 
 ## レビューの経緯
 
