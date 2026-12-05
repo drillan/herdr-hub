@@ -29,13 +29,15 @@ def ensure_state_dir(roster: Roster) -> Path:
     return path
 
 
-def start_hub(  # noqa: PLR0913, PLR0917
+def start_hub(  # noqa: PLR0913
     roster: Roster,
     lane: str,
     self_address: str,
     ls_hubs: Sequence[Mapping[str, Any]],
+    *,
     now_ms: int,
     self_labels: Mapping[str, str],
+    foreground_is_claude: bool,
 ) -> list[str]:
     if lane not in roster.lanes:
         msg = f"未知のレーン {lane!r}（roster: {roster.path}）"
@@ -51,7 +53,9 @@ def start_hub(  # noqa: PLR0913, PLR0917
         msg = f"レーン {lane} にはすでに live な hub がいる: {', '.join(others)}"
         raise SpawnError(msg)
     session = self_labels.get(SESSION, "")
-    since = _kept_since(self_labels, lane, session) or str(now_ms)
+    since = str(now_ms)
+    if foreground_is_claude:
+        since = _kept_since(self_labels, lane, session) or since
     labels = [f"{LANE}={lane}", f"{ROLE}=hub", f"{SINCE}={since}"]
     if session:
         # 空の値のラベルは付けない。claude.session が無ければ since は保たれない
@@ -61,7 +65,8 @@ def start_hub(  # noqa: PLR0913, PLR0917
 
 def _kept_since(self_labels: Mapping[str, str], lane: str, session: str) -> str | None:
     # 同じレーン・同じセッションの打ち直し（restore を含む）は since を保つ。
-    # 後任は端末が同じでもセッションが違うので、新しい since になる
+    # 後任は端末が同じでもセッションが違うので、新しい since になる。
+    # claude.session は消えないので、前面が Claude でない後任は呼び出し側で除く
     since = self_labels.get(SINCE)
     if (
         since is not None
@@ -72,6 +77,12 @@ def _kept_since(self_labels: Mapping[str, str], lane: str, session: str) -> str 
     ):
         return since
     return None
+
+
+def foreground_is_claude(terminal: Mapping[str, Any]) -> bool:
+    # foreground は端末の起動直後に null になりうる。null・欠落は claude でない
+    fg = terminal.get("foreground")
+    return isinstance(fg, dict) and fg.get("name") == "claude"
 
 
 def require_lane_hub(self_labels: Mapping[str, str], lane: str) -> None:

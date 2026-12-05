@@ -85,6 +85,7 @@ from hc_hub_lib.roster import (
 from hc_hub_lib.spawn import (
     SpawnError,
     ensure_state_dir,
+    foreground_is_claude,
     name_tab,
     require_lane_hub,
     spawn_argv,
@@ -357,7 +358,16 @@ def run_start(args: argparse.Namespace, me: str) -> None:
     # 別のマシンの hub は数えない（つながらないマシンで止まらないため）
     hubs = [get_terminal(args.hc, a) for a in addresses if not is_remote(a)]
     now_ms = time.time_ns() // 1_000_000
-    labels = start_hub(roster, args.lane, me, hubs, now_ms, get_labels(args.hc, me))
+    self_term = get_terminal(args.hc, me)
+    labels = start_hub(
+        roster,
+        args.lane,
+        me,
+        hubs,
+        now_ms=now_ms,
+        self_labels=get_labels(args.hc, me),
+        foreground_is_claude=foreground_is_claude(self_term),
+    )
     ensure_state_dir(roster)
     run_hc(args.hc, ["label", me, *labels])
 
