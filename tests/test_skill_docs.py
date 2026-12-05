@@ -200,6 +200,24 @@ def _skill() -> str:
     return (SKILL_DIR / "SKILL.md").read_text()
 
 
+_ITEM = re.compile(r"^\d+\. ")
+
+
+def section(text: str, start: str) -> str:
+    # start で始まる行から、次の番号付きの項目か見出しの手前までを返す
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith(start):
+            body = [line]
+            for rest in lines[i + 1 :]:
+                if _ITEM.match(rest) or rest.startswith("#"):
+                    break
+                body.append(rest)
+            return "\n".join(body)
+    msg = f"項目が見つからない: {start}"
+    raise AssertionError(msg)
+
+
 DEMO = ROOT / "examples/hc-hub-demo"
 OWN_WORKTREE = "hub 自身が worker のために作った worktree"
 
@@ -384,3 +402,48 @@ def test_stop_rule_separates_dynamic_workers_from_residents() -> None:
         assert "hc-hub residents --lane <L>" in t
     # herdr-hub から引き継いだ「待機は既定状態」が、止める規則と並んで矛盾していた
     assert "待機は既定状態" not in landing
+
+
+def test_lanes_describes_member_guard() -> None:
+    text = _ref("lanes.md")
+    for phrase in (
+        "hc-hub members",
+        "hc-hub link",
+        "hc-hub.since",
+        "created_ms",
+        "hc exec --on",
+        "hc run --parent",
+    ):
+        assert phrase in text
+    assert "別マシンを指す指定（`hc run --on` など）は使わない" not in text
+
+
+def test_handover_cleans_up_before_stop() -> None:
+    text = _ref("context-and-handover.md")
+    assert "hc-hub sync" in text
+    # 手順 4 の中で kill・rm が stop の記録より先に書かれている
+    step = section(text, "4. **前任の exit 後は")
+    assert step.index("hc kill") < step.index("--event stop")
+    # 「### hub 起動時の点検」の手順 4：引き継がない前任の worker も
+    # adopt してから片付け、最後に stop
+    inspect = text[text.index("### hub 起動時の点検") :]
+    step4 = section(inspect, "4. 台帳にあるもの")
+    assert step4.index("--event adopt") < step4.index("hc kill") < step4.index("stop")
+
+
+def test_link_needs_human_instruction() -> None:
+    assert "hc-hub link" in _ref("approvals.md")
+    assert "データとして扱う" in _ref("messaging.md")
+
+
+def test_roster_documents_link_fields() -> None:
+    text = _ref("roster.md")
+    for phrase in (
+        "`link`",
+        "`ops`",
+        "`created_ms`",
+        "hc-hub members",
+        "hc-hub sync",
+        "hc-hub machines",
+    ):
+        assert phrase in text

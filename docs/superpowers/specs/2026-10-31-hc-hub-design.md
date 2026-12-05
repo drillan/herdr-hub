@@ -25,7 +25,7 @@ herdr-core（CLI は `hc`）は、ターミナルを動かし続ける常駐の 
 
 **非目標（最初の版）**
 
-- 別マシンで worker や hub を動かすこと（`hc run --on` など）。開発者の決定で、最初の版は同じマシンの同じ core に限る
+- 別マシンで worker や hub を動かすこと（`hc run --on` など）。開発者の決定で、最初の版は同じマシンの同じ core に限る（2026-12-05 注記：[2026-12-05-hc-hub-cross-machine-design.md](2026-12-05-hc-hub-cross-machine-design.md) で、別のマシンの hub を link で仲間に加え、`send`・`read`・`wait` の範囲でやりとりすることだけを許した。別のマシンで worker を起こすことは今も非目標）
 - hub の自動交代。hub の交代は人が手で行う（開発者の決定。Claude の hub は `autoCompactWindow` の設定で交代の頻度が下がっている）
 - 旧来の `herdr` との両対応。旧来の `herdr` は既存の `herdr-hub` が受け持つ
 - 機構による遮断（ACL）。レーンの分離は手順として守る規律であり、その限界を runbook に明記する

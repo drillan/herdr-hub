@@ -8,15 +8,15 @@ license: MIT
 
 herdr-core（CLI は `hc`）の上で、レーンごとの hub が worker を動的に起動・監視・停止するための **hub のための runbook**。段階順に並んでいるので、**いま自分がどの段階にいるかで引く**。公式の `herdr-core` skill は user scope に入れない前提で設計している（description が広く発火し、worker の Claude にも見えて勝手に `hc run` を誘発しうるため）。
 
-- レーンの定義・ラベル・操作前のガード → [references/lanes.md](references/lanes.md)
+- レーンの定義・ラベル・操作前のガード（仲間の一覧）・別のマシンの扱い → [references/lanes.md](references/lanes.md)
 - 承認待ちへの対応（hub が答える範囲） → [references/approvals.md](references/approvals.md)
 - エージェント固有の知識（Claude Code・opencode・Devin の実測） → [references/agents.md](references/agents.md)
-- roster と台帳（スキーマ・検証・`hc-hub` の使い方） → [references/roster.md](references/roster.md)
+- roster と台帳（スキーマ・検証・`hc-hub` の使い方・`members`・`link`・`sync`・`machines`） → [references/roster.md](references/roster.md)
 - worker の起動・命名・配置 → [references/startup.md](references/startup.md)
-- 送受信・待機・着地の作法 → [references/messaging.md](references/messaging.md)
+- 送受信・待機・着地の作法、別のマシンの hub とのやりとり → [references/messaging.md](references/messaging.md)
 - worker へ渡す briefing の雛形 → [references/briefing.md](references/briefing.md)
 - worktree 編成と成果の束ね方 → [references/worktrees.md](references/worktrees.md)
-- context 残量の観測と交代手順 → [references/context-and-handover.md](references/context-and-handover.md)
+- context 残量の観測と交代手順、hub 起動時の点検（`hc-hub sync`） → [references/context-and-handover.md](references/context-and-handover.md)
 - 裁定の境界（裁く / 人間へ上げる） → [references/escalation.md](references/escalation.md)
 - hub の裁定の質（裏取り・hub 自身の出力を疑う） → [references/adjudication.md](references/adjudication.md)
 - 実害カタログ（hc 固有の罠・運用の罠） → [references/failure-modes.md](references/failure-modes.md)
@@ -74,7 +74,7 @@ roster が無くて止まったら、人に「init の流れで roster を作る
 
 ```bash
 hc-hub validate                  # roster を検証する
-hc-hub start --lane <レーン名>    # 自分に hc-hub.lane・hc-hub.role=hub を付ける
+hc-hub start --lane <レーン名>    # 自分に hc-hub.lane・hc-hub.role=hub・hc-hub.since を付ける
 ```
 
 roster は編成の意図（desired state）で、`lanes.<名>.agents` は空でもよい（hub 単独で起き、後から動的に足す）。動的な worker は roster に書かず、台帳に記録する。スキーマ・解決順序・台帳 → [references/roster.md](references/roster.md)
@@ -90,8 +90,9 @@ roster は編成の意図（desired state）で、`lanes.<名>.agents` は空で
 ## §2 レーンとガード
 
 - レーンは roster の `lanes:` に名前で定義する。hub と worker に `hc-hub.lane=<レーン名>`、`hc-hub.role` のラベルを付ける。1 レーンに hub は 1 人
-- hub がターミナルを宛先に取る `hc` の操作（`send`・`keys`・`interrupt`・`kill`・`rm`・`label`・`put`・`attach`・`wait <t>`・`read`・`keep`）の前には、毎回 `hc-hub guard --op <操作> <t>` を通す。ラベルの無い宛先はどのレーンのものとも扱わず、操作しない
-- 越境してよいのは hub 同士の `hc send` だけ。ガードはラベルという自己申告に基づく規律で、機構的な遮断ではない
+- hub がターミナルを宛先に取る `hc` の操作（`send`・`keys`・`interrupt`・`kill`・`rm`・`label`・`put`・`attach`・`wait <t>`・`read`・`keep`）の前には、毎回 `hc-hub guard --op <操作> <t>` を通す。hub のガードは、台帳から作る仲間の一覧（自分、自分が spawn・adopt した worker、link した別のマシンの hub、台帳にまだ無い自分の子）で判断する。一覧は `hc-hub members` で見る。前任の hub の worker は、`adopt` するまで仲間でない
+- 越境してよいのは、同じマシンの他レーンの hub への `hc send` と、link した別のマシンの hub への許した操作だけ。link は人の指示があるときだけ張る。ガードは hub が自分に課す規律で、機構的な遮断ではない
+- 別のマシンとやりとりする前に `hc-hub machines` を打ち、向こうからこちらが見えるかを確かめる。必要なときに打つ診断で、§0 の前提には入れない（承認や時間切れで止まる環境があるため）
 - 通信は hc send に一本化する（エージェントごとの別経路は持ち込まない）
 
 詳細と限界 → [references/lanes.md](references/lanes.md)
@@ -149,7 +150,7 @@ roster の `approval: auto | manual` で hub が答える範囲を切り替え�
 - **観測は `hc read` で外側から画面を読む**（worker の文脈を消費しない）
 - 処置は続行 / compact / 交代の 3 択。**80% で交代判定**（`handoff_at`）、auto-compact を検出したら即交代
 - 交代は前任が内容ブロックを後任へ直接送り、**hub はエンベロープを書く**
-- hub 自身の交代は人が手で行う。前任が引き継ぎを書いて終了し、後任が `hc-hub start` で起動して、引き継いだ worker に新しいアドレスを知らせる
+- hub 自身の交代は人が手で行う。前任が引き継ぎを書いて終了し、後任が `hc-hub start` で起動して、`hc-hub sync` で点検する。前任の worker は、引き継ぐものも片付けるものも先に `adopt` を記録する。引き継いだ worker には新しいアドレスを知らせる
 
 手順の正典 → [references/context-and-handover.md](references/context-and-handover.md)
 
