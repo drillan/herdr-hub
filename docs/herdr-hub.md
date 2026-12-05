@@ -1,15 +1,15 @@
 # herdr-hub（旧来の herdr 向け）
 
-Herdr 管理端末上で動く複数のコーディングエージェント（Claude Code / Codex / Devin 等、種混在可）を、**hub-spoke 構成で調整するための運用 runbook skill**。
+Herdr 管理端末上で動く複数のコーディングエージェント（Claude Code・Codex・Devin など。種類が混ざってよい）を、**hub-spoke 構成で調整するための運用 runbook skill**。
 
 呼び出したエージェントが **hub** になり、roster（名簿）に載る worker 群へ briefing を配り、指示・裁定・レビュー依頼を一元化する。
 
 ## 設計の核
 
 - **この skill を読むのは hub だけ。** worker は skill を読まない。hub が投げる briefing が作法の担保になるため、`.claude/skills` を読まない agent 種（codex 等）でも機能する
-- **人間は hub にだけ話し、hub が全 worker へ配る。** worker → 人間の直接経路を作らない
+- **人は hub にだけ話し、hub が全 worker へ配る。** worker → 人の直接経路を作らない
 - **hub は実装しない。** 裁定と実装を分離する
-- **roster は編成の意図（desired state）を記述する。** `kind` を持つ未 live エントリは hub が起動対象として起動し、起動情報の無い未 live エントリはエラー（typo 検出）。`agents:` は空でもよい
+- **roster は編成の意図（desired state）を記述する。** `kind` を持つ未 live エントリは hub が起動し、起動情報の無い未 live エントリはエラー（typo 検出）。`agents:` は空でもよい
 
 ## 要件
 
@@ -36,7 +36,7 @@ hub にしたいエージェントのセッションで skill を呼び出す。
 
 ### roster（名簿）
 
-hub の起動時に「名前 → 役割」の対応表を与える。与え方は 2 経路（優先順位順）:
+hub の起動時に「名前 → 役割」の対応表を与える。与え方は次の 2 経路（優先順位順）。
 
 1. **起動引数**（最優先）: skill 起動プロンプトに `名前: 役割` をカンマ区切りで列挙
 
@@ -82,13 +82,13 @@ agents:                                  # 空 `{}` でも可（hub 単独起動
 | `handoff_at` | float (0–1) | `0.8` | 交代判定の使用率閾値（80% 使用で発火） |
 | `placement` | `pane` \| `tab` | `tab` | 起動時の配置。少数を横に並べて監視したいなら `pane` |
 
-解決順序は `defaults` → `preset` → agent 個別（個別が最優先）。**`rules` だけは例外で union** — 規律は「共通＋役割固有＋個人固有」の重ね合わせなので連結する。`role_def` / `rules` / `preset` / `kind` は起動引数（`名前: 役割` 列挙）では渡せず **YAML 経路限定**。
+解決順序は `defaults` → `preset` → agent 個別（個別が最優先）。**`rules` だけは例外で union する。** 規律は「共通＋役割固有＋個人固有」の重ね合わせなので連結する。`role_def` / `rules` / `preset` / `kind` は起動引数（`名前: 役割` 列挙）では渡せず **YAML 経路限定**。
 
-テンプレートは [.herdr-hub.yml.example](../skills/herdr-hub/.herdr-hub.yml.example)（skill 同梱） — プロジェクトの cwd に `.herdr-hub.yml` としてコピーして使う。
+テンプレートは [.herdr-hub.yml.example](../skills/herdr-hub/.herdr-hub.yml.example)（skill 同梱）。プロジェクトの cwd に `.herdr-hub.yml` としてコピーして使う。
 
-起動時に各エントリを 3 分岐で検証する: **live に解決できる** → そのまま / **未 live + `kind` あり** → 人間へ編成案を確認してから hub が起動 / **未 live + `kind` 無し** → 即エラー。`rules`・`role_def` の参照 file もすべて存在確認する（不在は即エラー）。稼働中の agent 追加は roster への追記 → 同じ検証経路を通す（動的追加）。
+起動時に各エントリを 3 分岐で検証する: **live に解決できる** → そのまま / **未 live + `kind` あり** → 人へ編成案を確認してから hub が起動 / **未 live + `kind` 無し** → 即エラー。`rules`・`role_def` の参照 file もすべて存在確認する（不在は即エラー）。稼働中の agent 追加は roster への追記 → 同じ検証経路を通す（動的追加）。
 
-### transport（通信経路）— 3 種
+### transport（通信経路）
 
 | transport | 宛先 | 形式 |
 |---|---|---|
@@ -96,7 +96,7 @@ agents:                                  # 空 `{}` でも可（hub 単独起動
 | `sendmessage` | Claude セッション | Claude が `SendMessage` ツールを呼ぶ |
 | `codex-queue` | Codex セッション | `codex queue --thread <name> --message "<text>"` |
 
-`transport:` 省略時は、宛先ごとに上から最初に合致した規則で解決する:
+`transport:` 省略時は、宛先ごとに上から最初に合致した規則で解決する。
 
 1. agent 個別の `transport:`（最優先・強制）
 2. 送り手 = Claude かつ宛先 = Claude → `sendmessage`
@@ -106,20 +106,20 @@ agents:                                  # 空 `{}` でも可（hub 単独起動
 
 明示値 `transport: auto` は省略と同じくこの優先順位で自動解決する。
 
-### placement（配置）— pane | tab
+### placement（配置）
 
 roster の `placement` で agent の起動時配置を選ぶ。`defaults.placement` で全体既定を変えられる。
 
-- `tab`（既定）: 新規 tab に配置。人数が増えても視認性が劣化しない
-- `pane`: 現 tab に pane split。2〜3 名までが実用域
+- `tab`（既定）: 新規 tab に配置。agent が増えても見やすさが変わらない
+- `pane`: 現 tab に pane split。2〜3 つまでが実用的
 
 ### 交代（handover）
 
-context 使用率が `handoff_at`（既定 0.8 = 80% 使用）に達したら交代判定。流れ:
+context 使用率が `handoff_at`（既定 0.8 = 80% 使用）に達したら交代判定。流れは次のとおり。
 
 1. 前任生存中に後任を仮名 `<name>-next` で起動（live 間で名は一意のため同名を取れない）
 2. briefing の内容ブロック（現在の状態・最初の一手・既知の罠）は**前任が後任へ直接送る**（hub はエンベロープを書く）
-3. 前任 exit 後に正名を取る — `agent rename` に加え **pane ラベル・tab ラベルも rename が必要**（追従しない）
+3. 前任 exit 後に正名を取る。`agent rename` に加え **pane ラベル・tab ラベルも rename が必要**（追従しない）
 
 詳細は [context-and-handover.md](../skills/herdr-hub/references/context-and-handover.md)。
 
