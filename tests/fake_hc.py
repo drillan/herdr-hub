@@ -23,6 +23,8 @@ WAIT_OVERRIDE = json.loads({wait_override!r})
 READ_OVERRIDE = {read_override!r}
 RM_FAILS = {rm_fails!r}
 RUN_RESPONSE = {run_response!r}
+MACHINE_LS = {machine_ls!r}
+EXEC_STDOUT = {exec_stdout!r}
 ARGS = sys.argv[1:]
 
 if len(ARGS) == 3 and ARGS[0] == "get" and ARGS[2] == "--json" and ARGS[1] in TERMINALS:
@@ -45,6 +47,15 @@ elif ARGS and ARGS[0] == "run":
         print(RUN_RESPONSE)
     else:
         print(json.dumps({{"address": "t90", "agent": "sh"}}))
+elif ARGS[:2] == ["machine", "ls"]:
+    print(MACHINE_LS)
+elif ARGS and ARGS[0] == "exec":
+    with (DIR / "exec.log").open("a") as f:
+        f.write(" ".join(ARGS[1:]) + "\\n")
+    if EXEC_STDOUT is None:
+        print("exec failed", file=sys.stderr)
+        sys.exit(4)
+    print(EXEC_STDOUT)
 elif ARGS and ARGS[0] == "kill":
     with (DIR / "kill.log").open("a") as f:
         f.write(" ".join(ARGS[1:]) + "\\n")
@@ -87,6 +98,8 @@ def make_fake_hc(  # noqa: PLR0913
     read_override: str | None = None,
     rm_fails: bool = False,
     run_response: str | None = None,
+    machine_ls: str = '{"machines": []}',
+    exec_stdout: str | None = None,
 ) -> Path:
     script = tmp_path / "fake-hc"
     script.write_text(
@@ -100,6 +113,8 @@ def make_fake_hc(  # noqa: PLR0913
             read_override=read_override,
             rm_fails=rm_fails,
             run_response=run_response,
+            machine_ls=machine_ls,
+            exec_stdout=exec_stdout,
         )
     )
     script.chmod(script.stat().st_mode | stat.S_IXUSR)

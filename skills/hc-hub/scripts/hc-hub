@@ -11,7 +11,7 @@ import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -64,6 +64,7 @@ from hc_hub_lib.ledger import (
     event_dict,
     read_events,
 )
+from hc_hub_lib.machines import machine_report
 from hc_hub_lib.members import (
     Hub,
     TerminalView,
@@ -163,6 +164,11 @@ def add_hc_subcommands(
 
     preflight = sub.add_parser("preflight", help="hc の前提を検査する")
     _add_hc(preflight)
+
+    machines = sub.add_parser(
+        "machines", help="向こうのマシンからこちらが見えるかを確かめる"
+    )
+    _add_hc(machines)
 
     detect = sub.add_parser("detect", help="エージェントが使えるかを判定する")
     _add_hc(detect)
@@ -732,7 +738,44 @@ LANE_COMMANDS = {
 }
 
 
+def run_machines(args: argparse.Namespace) -> None:
+    listing = hc_json(args.hc, ["machine", "ls", "--json"])
+    machines = listing.get("machines")
+    if not isinstance(machines, list):
+        msg = "hc machine ls の machines が配列ではない"
+        raise HcError(msg)
+    reports = []
+    for entry in machines:
+        name = str(entry.get("name", ""))
+        remote: dict[str, Any] | None
+        try:
+            out = run_hc(
+                args.hc,
+                [
+                    "exec",
+                    "--on",
+                    name,
+                    "--timeout",
+                    "10",
+                    "hc",
+                    "machine",
+                    "ls",
+                    "--json",
+                ],
+                timeout=15,
+            )
+            parsed = json.loads(out)
+            remote = parsed if isinstance(parsed, dict) else None
+        except (HcError, json.JSONDecodeError):
+            remote = None
+        reports.append(machine_report(name, str(entry.get("state", "")), remote))
+    print(json.dumps(reports, ensure_ascii=False))
+
+
 def run_hc_commands(args: argparse.Namespace) -> None:
+    if args.command == "machines":
+        run_machines(args)
+        return
     if args.command == "preflight":
         run_preflight(os.environ)
         check_own_identity(args.hc, terminal_id(os.environ))
@@ -766,6 +809,7 @@ def run(args: argparse.Namespace) -> None:
         "link",
         "unlink",
         "sync",
+        "machines",
         "space",
         "preflight",
         "start",
