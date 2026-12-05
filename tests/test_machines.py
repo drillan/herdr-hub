@@ -91,3 +91,20 @@ def test_run_hc_timeout_argument(monkeypatch: pytest.MonkeyPatch) -> None:
     hc_client.run_hc("hc", ["ls"])
     hc_client.run_hc("hc", ["ls"], timeout=15)
     assert seen == [30, 15]
+
+
+def test_sees_us_compares_short_forms() -> None:
+    assert sees_us({"machines": [{"target": "user@patraqushe.local"}]}, NAMES)
+    assert sees_us({"machines": [{"host": "patraqushe.example.com"}]}, NAMES)
+    assert sees_us({"machines": [{"name": "patraqushe.lan"}]}, NAMES)
+
+
+def test_cli_machines_skips_malformed_entries(tmp_path: Path) -> None:
+    listing = json.dumps(
+        {"machines": ["x", 3, {"state": "up"}, {"name": ""}, {"name": 5}]}
+    )
+    fake = make_fake_hc(tmp_path, {}, [], machine_ls=listing)
+    proc = _cli(fake)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == []
+    assert not (tmp_path / "exec.log").exists()

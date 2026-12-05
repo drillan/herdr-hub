@@ -37,21 +37,8 @@ def _not_live_detail(view: TerminalView | None) -> str:
     return f"live でない（{view.state}）"
 
 
-def _row_finding(
-    hub: Hub, ev: LedgerEvent, view: TerminalView | None
-) -> Finding | None:
-    own = ev.hub == hub.address and not_before(parse_ts(ev.ts), hub.since_ms)
-    if not own:
-        detail = (
-            exclusion(hub, view, ev)
-            if view is not None
-            else "前任の hub か在任の開始より前の記録で、adopt していない"
-        )
-        if view is None or view.state != "live":
-            detail = f"{detail}（{_not_live_detail(view)}。片付ける前に adopt する）"
-        return Finding("unadopted", ev.address, ev.name, detail or "", NEXT_ADOPT)
-    if view is None or view.state != "live":
-        return Finding("ended", ev.address, ev.name, _not_live_detail(view), NEXT_APPLY)
+def _identity_finding(hub: Hub, ev: LedgerEvent, view: TerminalView) -> Finding | None:
+    # 端末が live かどうかに関わらず、記録の端末のままかを先に見る
     if not created_before(view.created_ms, parse_ts(ev.ts)):
         return Finding(
             "replaced",
@@ -68,6 +55,31 @@ def _row_finding(
             exclusion(hub, view, ev) or "レーンのラベルが合わない",
             NEXT_HUMAN,
         )
+    return None
+
+
+def _row_finding(
+    hub: Hub, ev: LedgerEvent, view: TerminalView | None
+) -> Finding | None:
+    own = ev.hub == hub.address and not_before(parse_ts(ev.ts), hub.since_ms)
+    if not own:
+        if view is not None and membership(hub, view, ev) is not None:
+            return None
+        detail = (
+            exclusion(hub, view, ev) or ""
+            if view is not None
+            else "前任の hub か在任の開始より前の記録で、adopt していない"
+        )
+        if view is None or view.state != "live":
+            detail = f"{detail}（{_not_live_detail(view)}。片付ける前に adopt する）"
+        return Finding("unadopted", ev.address, ev.name, detail, NEXT_ADOPT)
+    if view is None:
+        return Finding("ended", ev.address, ev.name, _not_live_detail(view), NEXT_APPLY)
+    found = _identity_finding(hub, ev, view)
+    if found is not None:
+        return found
+    if view.state != "live":
+        return Finding("ended", ev.address, ev.name, _not_live_detail(view), NEXT_APPLY)
     return None
 
 

@@ -195,3 +195,29 @@ def test_cli_sync_apply_does_not_stop_mislabeled(tmp_path: Path) -> None:
     ]
     assert out["applied"] == []
     assert len(ledger_rows(tmp_path)) == 1
+
+
+def test_reused_address_finished_is_replaced_not_ended() -> None:
+    late = TerminalView("t7", "exited", {L: "be", R: "impl"}, None, SINCE_MS + 60_000)
+    found = find_drift(HUB, {"t7": row("t7")}, {"t7": late}, [])
+    assert kinds(found) == [("replaced", "t7")]
+
+
+def test_reused_address_finished_other_lane_is_mislabeled_not_ended() -> None:
+    wrong = TerminalView("t7", "exited", {L: "fe", R: "impl"}, None, SINCE_MS + 9_000)
+    found = find_drift(HUB, {"t7": row("t7")}, {"t7": wrong}, [])
+    assert kinds(found) == [("mislabeled", "t7")]
+
+
+def test_unadopted_child_row_has_no_none_detail() -> None:
+    child = view("t7", parent="t1")
+    found = find_drift(HUB, {"t7": row("t7", hub="t0")}, {"t7": child}, [])
+    assert all("None" not in f.detail for f in found)
+    assert ("unadopted", "t7") not in kinds(found)
+
+
+def test_unadopted_detail_never_starts_with_none() -> None:
+    gone = dead("t7")
+    found = find_drift(HUB, {"t7": row("t7", hub="t0", ts=OLD_TS)}, {"t7": gone}, [])
+    assert found
+    assert not found[0].detail.startswith("None")

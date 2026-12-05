@@ -184,9 +184,10 @@ def _append_cli(
     overrides: dict[str, str | None],
     *extra: str,
 ) -> subprocess.CompletedProcess[str]:
-    hc = make_fake_hc(
-        roster.parent, {} if labels is None else {"t5": {"labels": labels}}, []
-    )
+    terminals: dict[str, dict[str, object]] = {"tab:1": {}}
+    if labels is not None:
+        terminals["t5"] = {"labels": labels}
+    hc = make_fake_hc(roster.parent, terminals, [])
     values: dict[str, str | None] = {
         "--lane": "be",
         "--name": "w",
@@ -205,7 +206,7 @@ def _append_cli(
 
 def _append(roster: Path, lane: str, name: str, *extra: str) -> None:
     labels = {"hc-hub.lane": lane, "hc-hub.role": "hub"}
-    hc = make_fake_hc(roster.parent, {"t5": {"labels": labels}}, [])
+    hc = make_fake_hc(roster.parent, {"t5": {"labels": labels}, "tab:1": {}}, [])
     p = fake_run_cli(
         "ledger", "append", "--roster", str(roster), "--hc", str(hc),
         "--lane", lane, "--name", name, "--address", "tab:1",
@@ -518,3 +519,43 @@ def test_cli_list_omits_link_only_fields(tmp_path: Path) -> None:
     assert "ops" not in rows[0]
     assert "created_ms" not in rows[0]
     assert str(rows[0]["ts"]).count(".") == 1
+
+
+def test_cli_append_stores_canonical_address(tmp_path: Path) -> None:
+    roster = _roster(tmp_path)
+    hc = make_fake_hc(
+        tmp_path,
+        {"t5": {"labels": HUB_LABELS}, "worker": {"address": "t8"}},
+        [],
+    )
+    p = fake_run_cli(
+        "ledger", "append", "--roster", str(roster), "--hc", str(hc),
+        "--lane", "be", "--name", "w", "--address", "worker",
+        "--event", "spawn", "--hub", "t5", "--command-json", '["claude"]',
+        env_extra={"HC_TERMINAL_ID": "t5"},
+    )  # fmt: skip
+    assert p.returncode == 0, p.stderr
+    rows = json.loads(fake_run_cli("ledger", "list", "--roster", str(roster)).stdout)
+    assert [r["address"] for r in rows] == ["t8"]
+
+
+def test_cli_append_unresolvable_address_writes_nothing(tmp_path: Path) -> None:
+    p = _append_cli(_roster(tmp_path), HUB_LABELS, {"--address": "nowhere"})
+    assert p.returncode == 2
+    assert p.stderr.startswith("hc-hub:")
+    assert not (tmp_path / "ledger.jsonl").exists()
+
+
+def test_cli_append_stop_for_removed_terminal_keeps_typed_address(
+    tmp_path: Path,
+) -> None:
+    p = _append_cli(
+        _roster(tmp_path),
+        HUB_LABELS,
+        {"--address": "t8", "--event": "stop", "--command-json": None},
+    )
+    assert p.returncode == 0, p.stderr
+    rows = json.loads(
+        fake_run_cli("ledger", "list", "--roster", str(tmp_path / ".hc-hub.yml")).stdout
+    )
+    assert rows[0]["address"] == "t8"

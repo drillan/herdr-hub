@@ -4,6 +4,7 @@
 # dependencies = ["pyyaml"]
 # ///
 import argparse
+import contextlib
 import dataclasses
 import json
 import os
@@ -285,6 +286,15 @@ def _check_append_args(args: argparse.Namespace, roster: Roster) -> None:
         raise RosterError(msg)
 
 
+def _canonical_address(hc: str, typed: str) -> str:
+    # guard・members・sync は hc get の address で台帳を引くので、その形で保存する
+    address = get_terminal(hc, typed).get("address")
+    if not isinstance(address, str) or not address:
+        msg = f"hc get {typed} の応答に文字列の address が無い"
+        raise HcError(msg)
+    return address
+
+
 def run_ledger(args: argparse.Namespace) -> None:
     roster = load_roster(args.roster)
     if args.ledger_command == "list":
@@ -297,6 +307,13 @@ def run_ledger(args: argparse.Namespace) -> None:
         msg = f"未知のレーン {args.lane!r}（roster: {roster.path}）"
         raise RosterError(msg)
     _check_append_args(args, roster)
+    address = args.address
+    if args.event != "stop":
+        address = _canonical_address(args.hc, address)
+    else:
+        # stop は rm の後に打つので、端末がもう無くてもよい。引けたときだけ正規形にする
+        with contextlib.suppress(HcError):
+            address = _canonical_address(args.hc, address)
     command = _parse_command_json(args.command_json)
     template = args.template
     if args.resolve:
@@ -317,7 +334,7 @@ def run_ledger(args: argparse.Namespace) -> None:
             ts=_now_ts(),
             lane=args.lane,
             name=args.name,
-            address=args.address,
+            address=address,
             event=args.event,
             hub=args.hub,
             preset=args.preset,
@@ -393,7 +410,11 @@ def _lane_views(hc: str, hub: Hub) -> list[TerminalView]:
         # hc ls --label は別のマシンの端末も返す。つながらないマシンで止まらないよう除く
         if is_remote(address) or address == hub.address:
             continue
-        views.append(load_target(hc, address))
+        try:
+            views.append(load_target(hc, address))
+        except (HcError, GuardError):
+            # ls と get の間に消えた端末や、読めない応答の端末は飛ばす
+            continue
     return views
 
 
@@ -415,7 +436,7 @@ def run_members(args: argparse.Namespace, me: str) -> None:
             continue
         try:
             views[address] = load_target(args.hc, address)
-        except HcError:
+        except (HcError, GuardError):
             views[address] = None
     members = list_members(hub, last, views, _lane_children(args.hc, hub))
     print(json.dumps(members, ensure_ascii=False))
@@ -430,7 +451,7 @@ def run_sync(args: argparse.Namespace, me: str) -> None:
             continue
         try:
             views[address] = load_target(args.hc, address)
-        except HcError:
+        except (HcError, GuardError):
             views[address] = None
     findings = find_drift(hub, last, views, _lane_views(args.hc, hub))
     applied: list[str] = []
@@ -750,7 +771,11 @@ def run_machines(args: argparse.Namespace) -> None:
         raise HcError(msg)
     reports = []
     for entry in machines:
-        name = str(entry.get("name", ""))
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("name")
+        if not isinstance(name, str) or not name:
+            continue
         remote: dict[str, Any] | None
         try:
             out = run_hc(

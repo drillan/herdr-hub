@@ -344,3 +344,12 @@ def test_worker_other_lane_refused() -> None:
         check_worker("send", {L: "be", R: "impl"}, other)
     with pytest.raises(GuardError):
         check_worker("send", {L: "be", R: "hub"}, other)
+
+
+def test_hub_cleanup_after_stop_requires_same_terminal() -> None:
+    last = row("t7", "stop")
+    late = view(state="ended", created_ms=SINCE_MS + 60_000)
+    assert not passes("rm", late, last)
+    other_lane = view(state="ended", labels={L: "fe", R: "impl"})
+    assert not passes("rm", other_lane, last)
+    assert passes("rm", view(state="ended"), last)

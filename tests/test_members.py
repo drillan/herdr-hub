@@ -529,3 +529,31 @@ def test_cli_members_skips_remote_rows_of_lane_listing(tmp_path: Path) -> None:
     p = hub_cli(hc, roster, "members")
     assert p.returncode == 0, p.stderr
     assert [m["address"] for m in json.loads(p.stdout)] == ["t5"]
+
+
+def test_cli_members_and_sync_survive_vanished_terminals(tmp_path: Path) -> None:
+    roster = make_roster(tmp_path, [])
+    hc = make_fake_hc(
+        tmp_path,
+        {
+            "t5": {"labels": HUB_LABELS},
+            "t4": {"labels": {L: "be", R: "impl"}, "created_ms": SINCE_MS + 9_000},
+            "t6": {"labels": {L: "be", R: "impl"}, "created_ms": "bad"},
+        },
+        [{"address": "t4"}, {"address": "gone"}, {"address": "t6"}],
+    )
+    for cmd in ("members", "sync"):
+        p = hub_cli(hc, roster, cmd)
+        assert p.returncode == 0, p.stderr
+
+
+def test_cli_members_bad_row_view_becomes_unknown(tmp_path: Path) -> None:
+    roster = make_roster(tmp_path, [row("t8", hub="t5", ts=TS_PLUS_10)])
+    hc = make_fake_hc(
+        tmp_path,
+        {"t5": {"labels": HUB_LABELS}, "t8": {"created_ms": "bad"}},
+        [],
+    )
+    for cmd in ("members", "sync"):
+        p = hub_cli(hc, roster, cmd)
+        assert p.returncode == 0, p.stderr

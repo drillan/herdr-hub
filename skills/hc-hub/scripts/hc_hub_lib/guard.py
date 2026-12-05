@@ -68,7 +68,13 @@ def check_hub(
     op: str, hub: "Hub", target: "TerminalView", last: "LedgerEvent | None"
 ) -> None:
     # hub が打つガード。仲間の一覧（台帳・端末の同一性・在任の開始・子）で判断する
-    from .members import exclusion, is_remote, membership  # noqa: PLC0415
+    from .members import (  # noqa: PLC0415
+        created_before,
+        exclusion,
+        is_remote,
+        membership,
+        parse_ts,
+    )
 
     _require_guarded(op)
     m = membership(hub, target, last)
@@ -92,7 +98,10 @@ def check_hub(
         and target.state != "live"
         and op == "rm"
         and not is_remote(target.address)
+        and target.labels.get(LANE) == hub.lane
+        and created_before(target.created_ms, parse_ts(last.ts))
     ):
+        # 記録された端末のままであること（宛先が振り直されていない）を確かめる
         return
     if m is not None:
         msg = (

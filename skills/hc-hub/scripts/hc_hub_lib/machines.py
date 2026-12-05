@@ -12,15 +12,19 @@ def local_names() -> frozenset[str]:
     return frozenset({full, full.split(".", 1)[0]})
 
 
+def _short(name: str) -> str:
+    return name.split(".", 1)[0]
+
+
 def _entry_names(entry: Mapping[str, Any]) -> set[str]:
     names: set[str] = set()
     for key in ("host", "name"):
         value = entry.get(key)
         if isinstance(value, str):
-            names.add(value)
+            names.add(_short(value))
     target = entry.get("target")
     if isinstance(target, str):
-        names.add(target.rsplit("@", 1)[-1])
+        names.add(_short(target.rsplit("@", 1)[-1]))
     return names
 
 
@@ -28,9 +32,9 @@ def sees_us(remote_listing: Mapping[str, Any], local_names: frozenset[str]) -> b
     machines = remote_listing.get("machines")
     if not isinstance(machines, list):
         return False
+    shorts = {_short(n) for n in local_names}
     return any(
-        isinstance(entry, dict) and _entry_names(entry) & local_names
-        for entry in machines
+        isinstance(entry, dict) and _entry_names(entry) & shorts for entry in machines
     )
 
 
