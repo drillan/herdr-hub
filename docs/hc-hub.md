@@ -34,8 +34,8 @@ gh skill install drillan/herdr-hub hc-hub
 
 作業対象は git の repo であること（無ければ先に `git init` する）。hub にするエージェントで、次の順に `.hc-hub.yml` を作る。
 
-1. 作業対象 repo の最上位で、hub にするエージェントから `hc-hub detect` を打ち、既知のエージェント（claude・opencode・devin・codex・copilot・pi）が hc の端末の中で起動できるかを調べる（書き込みはしない）
-2. 判定が `available` でないエージェントを直すか、`shell_only` なら `--abs-path` で選ぶ。選べるのは判定が `available` のものだけで、`shell_only`・`shell_alias`・`missing` は `fix` に従って直してから選ぶ。ただし `shell_only` は、`--abs-path <preset 名>` を付ければ、ログインシェルで見つけた絶対パスを `command` に書いて選べる（マシンに固有のパスになる）
+1. 作業対象 repo の最上位で `hc-hub detect` を打ち、既知のエージェント（claude・opencode・devin・codex・copilot・pi）が hc の端末の中で起動できるかを調べる（書き込みはしない）
+2. 判定が `available` のエージェントを選ぶ。`shell_only`・`shell_alias`・`missing` は `fix` に従って直してから選ぶ。ただし `shell_only` は、`--abs-path <preset 名>` を付ければ、ログインシェルで見つけた絶対パスを `command` に書いて選べる（マシンに固有のパスになる）
 3. 人がレーン名・approval・preset ごとのエージェントと役割を選び、`hc-hub init --lane <レーン名> --approval auto|manual --preset <preset 名>=<エージェント名> --role <preset 名>=<役割>` で `.hc-hub.yml` を書く。`init` は台帳の置き場を `.gitignore` に足す（追跡された `.gitignore` ですでに無視されていれば足さない）が、commit はしない
 4. `.gitignore` と `.hc-hub.yml` を commit する。worker の worktree は HEAD から作るので、この commit は worker を起こす前に要る
 
