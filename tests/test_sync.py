@@ -167,3 +167,31 @@ def test_cli_sync_reports_unlisted(tmp_path: Path) -> None:
     p = hub_cli(hc, roster, "sync")
     out = json.loads(p.stdout)
     assert [(f["kind"], f["address"]) for f in out["findings"]] == [("unlisted", "t4")]
+
+
+def test_mislabeled_own_live_row_is_reported() -> None:
+    wrong = view(labels={L: "fe", R: "impl"})
+    found = find_drift(HUB, {"t7": row("t7")}, {"t7": wrong}, [])
+    assert kinds(found) == [("mislabeled", "t7")]
+    assert "レーン" in found[0].detail
+    assert found[0].next != "hc-hub sync --apply"
+
+
+def test_cli_sync_apply_does_not_stop_mislabeled(tmp_path: Path) -> None:
+    roster = make_roster(tmp_path, [spawned("t8")])
+    hc = make_fake_hc(
+        tmp_path,
+        {
+            "t5": {"labels": HUB_LABELS},
+            "t8": {"labels": {L: "fe", R: "impl"}, "created_ms": SINCE_MS + 9_000},
+        },
+        [],
+    )
+    p = hub_cli(hc, roster, "sync", "--apply")
+    assert p.returncode == 0, p.stderr
+    out = json.loads(p.stdout)
+    assert [(f["kind"], f["address"]) for f in out["findings"]] == [
+        ("mislabeled", "t8")
+    ]
+    assert out["applied"] == []
+    assert len(ledger_rows(tmp_path)) == 1

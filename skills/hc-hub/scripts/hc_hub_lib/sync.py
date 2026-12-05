@@ -2,7 +2,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from .guard import HUB_ROLE, ROLE
+from .guard import HUB_ROLE, LANE, ROLE
 from .ledger import LedgerEvent
 from .members import (
     Hub,
@@ -22,7 +22,9 @@ NEXT_UNLINK = "人の判断で hc-hub unlink"
 
 @dataclass(frozen=True)
 class Finding:
-    kind: Literal["ended", "replaced", "unadopted", "unlisted", "link_unreachable"]
+    kind: Literal[
+        "ended", "replaced", "unadopted", "unlisted", "link_unreachable", "mislabeled"
+    ]
     address: str
     name: str | None
     detail: str
@@ -56,6 +58,14 @@ def _row_finding(
             ev.address,
             ev.name,
             exclusion(hub, view, ev) or "別の端末に替わった",
+            NEXT_HUMAN,
+        )
+    if view.labels.get(LANE) != hub.lane:
+        return Finding(
+            "mislabeled",
+            ev.address,
+            ev.name,
+            exclusion(hub, view, ev) or "レーンのラベルが合わない",
             NEXT_HUMAN,
         )
     return None
