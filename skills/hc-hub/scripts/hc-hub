@@ -8,6 +8,7 @@ import dataclasses
 import json
 import os
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import NoReturn
@@ -23,11 +24,14 @@ from hc_hub_lib.gitignore import (
     require_roster_not_ignored,
 )
 from hc_hub_lib.guard import (
+    HUB_ROLE,
+    ROLE,
     SESSION,
     GuardError,
-    check,
+    check_hub,
     check_own_terminal,
     check_placement_tab,
+    check_worker,
 )
 from hc_hub_lib.hc_client import (
     HcError,
@@ -58,6 +62,13 @@ from hc_hub_lib.ledger import (
     append_event,
     event_dict,
     read_events,
+)
+from hc_hub_lib.members import (
+    TerminalView,
+    hub_of,
+    is_remote,
+    last_events,
+    terminal_view,
 )
 from hc_hub_lib.preflight import PreflightError, run_preflight
 from hc_hub_lib.probe import ProbeError, login_shell, probe_core, probe_shell
@@ -110,6 +121,7 @@ def add_hc_subcommands(
     guard = sub.add_parser("guard", help="操作前にレーンの隔離を検査する")
     _add_hc(guard)
     guard.add_argument("--op", required=True)
+    _add_roster(guard)
     guard.add_argument("target")
 
     space = sub.add_parser("space", help="自分の herdr.space を出す")
@@ -301,6 +313,22 @@ def check_own_identity(hc: str, me: str) -> None:
     check_own_terminal(me, labels, same)
 
 
+def load_target(hc: str, target: str) -> TerminalView:
+    return terminal_view(get_terminal(hc, target))
+
+
+def run_guard(args: argparse.Namespace, me: str) -> None:
+    self_labels = get_labels(args.hc, me)
+    target = load_target(args.hc, args.target)
+    if self_labels.get(ROLE) != HUB_ROLE:
+        check_worker(args.op, self_labels, target)
+        return
+    hub = hub_of(me, self_labels)
+    roster = load_roster(args.roster)
+    last = last_events(read_events(roster.ledger), hub.lane).get(target.address)
+    check_hub(args.op, hub, target, last)
+
+
 def run_start(args: argparse.Namespace, me: str) -> None:
     check_own_identity(args.hc, me)
     roster = load_roster(args.roster)
@@ -326,8 +354,10 @@ def run_start(args: argparse.Namespace, me: str) -> None:
             msg = f"hc ls --json の行に文字列の address が無い: {row!r}"
             raise HcError(msg)
         addresses.append(address)
-    hubs = [get_terminal(args.hc, a) for a in addresses]
-    labels = start_hub(roster, args.lane, me, hubs)
+    # 別のマシンの hub は数えない（つながらないマシンで止まらないため）
+    hubs = [get_terminal(args.hc, a) for a in addresses if not is_remote(a)]
+    now_ms = time.time_ns() // 1_000_000
+    labels = start_hub(roster, args.lane, me, hubs, now_ms, get_labels(args.hc, me))
     ensure_state_dir(roster)
     run_hc(args.hc, ["label", me, *labels])
 
@@ -496,7 +526,7 @@ def run_hc_commands(args: argparse.Namespace) -> None:
         return
     me = terminal_id(os.environ)
     if args.command == "guard":
-        check(args.op, get_labels(args.hc, me), get_labels(args.hc, args.target))
+        run_guard(args, me)
     elif args.command == "space":
         print(check_placement_tab(get_labels(args.hc, me)))
     elif args.command == "detect":

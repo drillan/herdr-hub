@@ -1,18 +1,22 @@
+import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from fake_hc import make_fake_hc, run_cli
 from hc_hub_lib.guard import (
     GUARDED_OPS,
     GuardError,
-    check,
     check_hub,
     check_own_terminal,
     check_placement_tab,
     check_worker,
 )
-from hc_hub_lib.ledger import LedgerEvent
-from hc_hub_lib.members import Hub, TerminalView
+from hc_hub_lib.ledger import LedgerEvent, event_dict
+from hc_hub_lib.members import SINCE, Hub, TerminalView
+
+if TYPE_CHECKING:
+    import subprocess
 
 L = "hc-hub.lane"
 R = "hc-hub.role"
@@ -20,53 +24,6 @@ SINCE_MS = 1_000_000_000_000
 HUB = Hub(address="t1", lane="be", since_ms=SINCE_MS)
 TS_PLUS_10 = "2001-09-09T01:46:50+00:00"
 TS_MINUS_10 = "2001-09-09T01:46:30+00:00"
-
-
-def test_same_lane_allows_every_guarded_op() -> None:
-    for op in GUARDED_OPS:
-        check(op, {L: "be", R: "hub"}, {L: "be", R: "impl"})
-
-
-def test_cross_lane_hub_only_send() -> None:
-    check("send", {L: "be", R: "hub"}, {L: "fe", R: "hub"})
-    for op in GUARDED_OPS - {"send"}:
-        with pytest.raises(GuardError):
-            check(op, {L: "be", R: "hub"}, {L: "fe", R: "hub"})
-
-
-def test_cross_lane_worker_target_refused() -> None:
-    with pytest.raises(GuardError):
-        check("send", {L: "be", R: "hub"}, {L: "fe", R: "impl"})
-
-
-def test_worker_self_cannot_cross_even_to_hub() -> None:
-    with pytest.raises(GuardError):
-        check("send", {L: "be", R: "impl"}, {L: "fe", R: "hub"})
-
-
-def test_unlabeled_target_refused() -> None:
-    with pytest.raises(GuardError, match="ラベル"):
-        check("send", {L: "be", R: "hub"}, {})
-
-
-@pytest.mark.parametrize(
-    ("self_labels", "target"),
-    [
-        ({}, {}),
-        ({}, {L: "be", R: "impl"}),
-        ({L: "be"}, {L: "be", R: "impl"}),
-    ],
-)
-def test_self_without_lane_or_role_refused(
-    self_labels: dict[str, str], target: dict[str, str]
-) -> None:
-    with pytest.raises(GuardError, match="hc-hub start"):
-        check("send", self_labels, target)
-
-
-def test_unknown_op_refused() -> None:
-    with pytest.raises(GuardError, match="exec"):
-        check("exec", {L: "be", R: "hub"}, {L: "be", R: "impl"})
 
 
 def test_placement_tab_requires_space_label() -> None:
@@ -89,35 +46,92 @@ def test_cli_space_prints_value_or_exits_2(tmp_path: Path) -> None:
     assert "herdr.space" in ng.stderr
 
 
-def test_cli_guard_uses_hc_get(tmp_path: Path) -> None:
+def make_roster(tmp_path: Path, events: list[LedgerEvent]) -> Path:
+    path = tmp_path / ".hc-hub.yml"
+    path.write_text(
+        json.dumps(
+            {
+                "presets": {"impl": {"role": "実装", "command": ["claude"]}},
+                "defaults": {"approval": "auto"},
+                "ledger": "ledger.jsonl",
+                "lanes": {"be": {}, "fe": {}},
+            }
+        )
+    )
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.write_text(
+        "".join(json.dumps(event_dict(e), ensure_ascii=False) + "\n" for e in events)
+    )
+    return path
+
+
+def guard(
+    hc: Path, roster: Path | None, op: str, target: str
+) -> "subprocess.CompletedProcess[str]":
+    args = ["guard", "--op", op, "--hc", str(hc)]
+    if roster is not None:
+        args += ["--roster", str(roster)]
+    return run_cli(*args, target, env_extra={"HC_TERMINAL_ID": "t5"})
+
+
+HUB_LABELS = {L: "be", R: "hub", SINCE: str(SINCE_MS)}
+
+
+def test_cli_guard_hub_reads_ledger(tmp_path: Path) -> None:
+    # t8 は台帳にある。t9 はラベルだけ同じレーン
+    spawned = row("t8", hub="t5", ts=TS_PLUS_10)
+    roster = make_roster(tmp_path, [spawned])
     hc = make_fake_hc(
         tmp_path,
         {
-            "t5": {"labels": {L: "be", R: "hub"}},
-            "t9": {"labels": {L: "fe", R: "impl"}},
-            "t8": {"labels": {L: "be", R: "impl"}},
+            "t5": {"labels": HUB_LABELS},
+            "t8": {"labels": {L: "be", R: "impl"}, "created_ms": SINCE_MS + 9_000},
+            "t9": {"labels": {L: "be", R: "impl"}, "created_ms": SINCE_MS + 9_000},
         },
         [],
     )
-    env = {"HC_TERMINAL_ID": "t5"}
-    ng = run_cli("guard", "--op", "send", "--hc", str(hc), "t9", env_extra=env)
+    ok = guard(hc, roster, "kill", "t8")
+    assert ok.returncode == 0, ok.stderr
+    ng = guard(hc, roster, "kill", "t9")
     assert ng.returncode == 2
     assert ng.stderr.startswith("hc-hub:")
-    ok = run_cli("guard", "--op", "send", "--hc", str(hc), "t8", env_extra=env)
-    assert ok.returncode == 0, ok.stderr
 
 
-def test_cli_guard_hc_failure_is_error_not_empty_labels(tmp_path: Path) -> None:
-    hc = make_fake_hc(tmp_path, {"t5": {"labels": {L: "be", R: "hub"}}}, [])
-    p = run_cli(
-        "guard",
-        "--op",
-        "send",
-        "--hc",
-        str(hc),
-        "t404",
-        env_extra={"HC_TERMINAL_ID": "t5"},
+def test_cli_guard_worker_uses_labels(tmp_path: Path) -> None:
+    # roster が無くてもラベルで判断する
+    hc = make_fake_hc(
+        tmp_path,
+        {
+            "t5": {"labels": {L: "be", R: "impl"}},
+            "t8": {"labels": {L: "be", R: "impl"}},
+            "t9": {"labels": {L: "fe", R: "impl"}},
+        },
+        [],
     )
+    missing = tmp_path / "none.yml"
+    ok = guard(hc, missing, "send", "t8")
+    assert ok.returncode == 0, ok.stderr
+    ng = guard(hc, missing, "send", "t9")
+    assert ng.returncode == 2
+    assert ng.stderr.startswith("hc-hub:")
+
+
+def test_cli_guard_hub_without_since_is_error(tmp_path: Path) -> None:
+    roster = make_roster(tmp_path, [])
+    hc = make_fake_hc(
+        tmp_path,
+        {"t5": {"labels": {L: "be", R: "hub"}}, "t8": {"labels": {L: "be"}}},
+        [],
+    )
+    p = guard(hc, roster, "send", "t8")
+    assert p.returncode == 2
+    assert "hc-hub start" in p.stderr
+
+
+def test_cli_guard_unreachable_target_is_error(tmp_path: Path) -> None:
+    roster = make_roster(tmp_path, [])
+    hc = make_fake_hc(tmp_path, {"t5": {"labels": HUB_LABELS}}, [])
+    p = guard(hc, roster, "send", "t404")
     assert p.returncode == 2
     assert "fake: get t404 --json" in p.stderr
 
@@ -131,9 +145,11 @@ def test_cli_guard_without_terminal_id(tmp_path: Path) -> None:
 
 def test_keep_is_guarded() -> None:
     assert "keep" in GUARDED_OPS
-    check("keep", {L: "be", R: "hub"}, {L: "be", R: "impl"})
+    check_hub("keep", HUB, view(), row("t7"))
     with pytest.raises(GuardError):
-        check("keep", {L: "be", R: "hub"}, {L: "fe", R: "impl"})
+        check_hub("keep", HUB, view(labels={L: "fe", R: "impl"}), None)
+    with pytest.raises(GuardError):
+        check_worker("keep", {L: "be", R: "impl"}, view(labels={L: "fe", R: "impl"}))
 
 
 def test_own_terminal_without_role_or_as_hub_passes() -> None:
@@ -302,6 +318,24 @@ def test_remote_stopped_target_never_passes_cleanup() -> None:
 def test_worker_same_lane_still_passes() -> None:
     for op in GUARDED_OPS:
         check_worker(op, {L: "be", R: "impl"}, view())
+
+
+def test_worker_unlabeled_target_refused() -> None:
+    with pytest.raises(GuardError, match="ラベル"):
+        check_worker("send", {L: "be", R: "impl"}, view(labels={}))
+
+
+@pytest.mark.parametrize("self_labels", [{}, {L: "be"}])
+def test_worker_self_without_lane_or_role_refused(
+    self_labels: dict[str, str],
+) -> None:
+    with pytest.raises(GuardError, match="hc-hub start"):
+        check_worker("send", self_labels, view())
+
+
+def test_worker_unknown_op_refused() -> None:
+    with pytest.raises(GuardError, match="exec"):
+        check_worker("exec", {L: "be", R: "impl"}, view())
 
 
 def test_worker_other_lane_refused() -> None:

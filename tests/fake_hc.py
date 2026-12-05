@@ -26,7 +26,9 @@ RUN_RESPONSE = {run_response!r}
 ARGS = sys.argv[1:]
 
 if len(ARGS) == 3 and ARGS[0] == "get" and ARGS[2] == "--json" and ARGS[1] in TERMINALS:
-    print(json.dumps(TERMINALS[ARGS[1]]))
+    term = {{"address": ARGS[1], "state": "live", "created_ms": 0, "parent": None}}
+    term.update(TERMINALS[ARGS[1]])
+    print(json.dumps(term))
 elif ARGS and ARGS[0] == "ls":
     print(json.dumps({{"terminals": LS}}))
 elif len(ARGS) >= 3 and ARGS[0] == "label":

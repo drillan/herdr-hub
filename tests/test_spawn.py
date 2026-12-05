@@ -62,29 +62,87 @@ def worker(roster_path: Path, preset: str) -> Resolved:
 
 def test_start_hub_returns_self_labels(roster_path: Path) -> None:
     rs = load_roster(roster_path)
-    assert start_hub(rs, "be", "t5", []) == ["hc-hub.lane=be", "hc-hub.role=hub"]
+    assert start_hub(rs, "be", "t5", [], 123, {}) == [
+        "hc-hub.lane=be",
+        "hc-hub.role=hub",
+        "hc-hub.since=123",
+    ]
 
 
 def test_start_hub_refuses_second_hub(roster_path: Path) -> None:
     rs = load_roster(roster_path)
     with pytest.raises(SpawnError):
-        start_hub(rs, "be", "t5", [{"address": "t3", "state": "live"}])
+        start_hub(rs, "be", "t5", [{"address": "t3", "state": "live"}], 1, {})
 
 
 def test_start_hub_ignores_self_in_ls(roster_path: Path) -> None:
     rs = load_roster(roster_path)
-    assert start_hub(rs, "be", "t5", [{"address": "t5", "state": "live"}])
+    assert start_hub(rs, "be", "t5", [{"address": "t5", "state": "live"}], 1, {})
 
 
 def test_start_hub_ignores_finished_hub(roster_path: Path) -> None:
     rs = load_roster(roster_path)
-    assert start_hub(rs, "be", "t5", [{"address": "t3", "state": "finished"}])
+    assert start_hub(rs, "be", "t5", [{"address": "t3", "state": "finished"}], 1, {})
+
+
+def test_start_adds_since_label(roster_path: Path) -> None:
+    rs = load_roster(roster_path)
+    assert "hc-hub.since=123" in start_hub(rs, "be", "t5", [], 123, {})
+
+
+SESSION_A = "sess-a"
+
+
+def test_start_keeps_since_for_same_session(roster_path: Path) -> None:
+    rs = load_roster(roster_path)
+    mine = {
+        L: "be",
+        "hc-hub.since": "100",
+        "hc-hub.since-session": SESSION_A,
+        "claude.session": SESSION_A,
+    }
+    labels = start_hub(rs, "be", "t5", [], 999, mine)
+    assert "hc-hub.since=100" in labels
+    assert f"hc-hub.since-session={SESSION_A}" in labels
+
+
+@pytest.mark.parametrize(
+    "mine",
+    [
+        {L: "be", "hc-hub.since": "100", "hc-hub.since-session": "old",
+         "claude.session": SESSION_A},
+        {L: "be", "hc-hub.since": "100", "hc-hub.since-session": SESSION_A},
+        {L: "fe", "hc-hub.since": "100", "hc-hub.since-session": SESSION_A,
+         "claude.session": SESSION_A},
+        {L: "be", "claude.session": SESSION_A},
+    ],
+)  # fmt: skip
+def test_start_resets_since_for_new_session(
+    roster_path: Path, mine: dict[str, str]
+) -> None:
+    rs = load_roster(roster_path)
+    assert "hc-hub.since=999" in start_hub(rs, "be", "t5", [], 999, mine)
+
+
+def test_start_ignores_remote_hubs(roster_path: Path) -> None:
+    rs = load_roster(roster_path)
+    remote = [{"address": "roger/t9k", "state": "live"}]
+    assert start_hub(rs, "be", "t5", remote, 1, {})
+
+
+def test_cli_start_ignores_remote_row_without_hc_get(
+    tmp_path: Path, roster_path: Path
+) -> None:
+    # roger/t9k は fake hc の get で失敗する。CLI が get を呼ばなければ通る
+    hc = make_fake_hc(tmp_path, {"t5": {"labels": {}}}, [{"address": "roger/t9k"}])
+    p = _start(roster_path, hc)
+    assert p.returncode == 0, p.stderr
 
 
 def test_start_hub_unknown_lane(roster_path: Path) -> None:
     rs = load_roster(roster_path)
     with pytest.raises(RosterError):
-        start_hub(rs, "nope", "t5", [])
+        start_hub(rs, "nope", "t5", [], 1, {})
 
 
 def test_spawn_argv_tab_adds_space_not_tab(roster_path: Path) -> None:
@@ -224,7 +282,18 @@ def test_cli_start_labels_self(tmp_path: Path, roster_path: Path) -> None:
         env_extra={"HC_TERMINAL_ID": "t5"},
     )
     assert p.returncode == 0, p.stderr
-    assert (tmp_path / "label.log").read_text() == "t5 hc-hub.lane=be hc-hub.role=hub\n"
+    log = (tmp_path / "label.log").read_text()
+    assert log.startswith("t5 hc-hub.lane=be hc-hub.role=hub hc-hub.since=")
+    assert "hc-hub.since-session=" not in log
+
+
+def test_cli_start_records_since_session(tmp_path: Path, roster_path: Path) -> None:
+    hc = make_fake_hc(tmp_path, {"t5": {"labels": {"claude.session": SID}}}, [])
+    p = _start(roster_path, hc)
+    assert p.returncode == 0, p.stderr
+    log = (tmp_path / "label.log").read_text()
+    assert "hc-hub.since=" in log
+    assert f"hc-hub.since-session={SID}" in log
 
 
 def test_cli_start_creates_state_dir(tmp_path: Path, roster_path: Path) -> None:

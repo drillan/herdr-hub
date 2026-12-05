@@ -7,6 +7,8 @@ from .guard import GUARDED_OPS, HUB_ROLE, LANE, ROLE, GuardError
 from .ledger import LedgerError, LedgerEvent
 
 SINCE = "hc-hub.since"
+# since を付けた時の claude.session。同じ hub の打ち直しか後任かを見分ける
+SINCE_SESSION = "hc-hub.since-session"
 CHILD_OPS: frozenset[str] = frozenset({"read", "keys", "send", "wait"})
 MS_PER_SECOND = 1000
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
