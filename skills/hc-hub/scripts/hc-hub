@@ -96,6 +96,7 @@ from hc_hub_lib.spawn import (
     spawn_argv,
     start_hub,
 )
+from hc_hub_lib.sync import find_drift
 from hc_hub_lib.workspace import (
     WorkspaceError,
     require_main_checkout_top,
@@ -121,15 +122,9 @@ def _add_hc(p: argparse.ArgumentParser) -> None:
     p.add_argument("--hc", default="hc")
 
 
-def add_hc_subcommands(
+def add_lane_subcommands(
     sub: "argparse._SubParsersAction[argparse.ArgumentParser]",
 ) -> None:
-    guard = sub.add_parser("guard", help="操作前にレーンの隔離を検査する")
-    _add_hc(guard)
-    guard.add_argument("--op", required=True)
-    _add_roster(guard)
-    guard.add_argument("target")
-
     members = sub.add_parser("members", help="自分のレーンの管理下の端末を出す")
     _add_roster(members)
     _add_hc(members)
@@ -141,10 +136,27 @@ def add_hc_subcommands(
     link.add_argument("--ops", required=True)
     link.add_argument("--name", required=True)
 
+    sync = sub.add_parser("sync", help="台帳と生きている端末のずれを出す")
+    _add_roster(sync)
+    _add_hc(sync)
+    sync.add_argument("--apply", action="store_true")
+
     unlink = sub.add_parser("unlink", help="link を外す")
     _add_roster(unlink)
     _add_hc(unlink)
     unlink.add_argument("target")
+
+
+def add_hc_subcommands(
+    sub: "argparse._SubParsersAction[argparse.ArgumentParser]",
+) -> None:
+    guard = sub.add_parser("guard", help="操作前にレーンの隔離を検査する")
+    _add_hc(guard)
+    guard.add_argument("--op", required=True)
+    _add_roster(guard)
+    guard.add_argument("target")
+
+    add_lane_subcommands(sub)
 
     space = sub.add_parser("space", help="自分の herdr.space を出す")
     _add_hc(space)
@@ -360,13 +372,13 @@ def _lane_hub(args: argparse.Namespace, me: str) -> tuple[Hub, Roster]:
     return hub, load_roster(args.roster)
 
 
-def _lane_children(hc: str, hub: Hub) -> list[TerminalView]:
+def _lane_views(hc: str, hub: Hub) -> list[TerminalView]:
     listing = hc_json(hc, ["ls", "--label", f"hc-hub.lane={hub.lane}", "--json"])
     rows = listing.get("terminals")
     if not isinstance(rows, list):
         msg = "hc ls --json に terminals の配列が無い"
         raise HcError(msg)
-    children = []
+    views = []
     for row in rows:
         address = row.get("address") if isinstance(row, dict) else None
         if not isinstance(address, str):
@@ -375,7 +387,13 @@ def _lane_children(hc: str, hub: Hub) -> list[TerminalView]:
         # hc ls --label は別のマシンの端末も返す。つながらないマシンで止まらないよう除く
         if is_remote(address) or address == hub.address:
             continue
-        view = load_target(hc, address)
+        views.append(load_target(hc, address))
+    return views
+
+
+def _lane_children(hc: str, hub: Hub) -> list[TerminalView]:
+    children = []
+    for view in _lane_views(hc, hub):
         found = membership(hub, view, None)
         if found is not None and found.source == "child":
             children.append(view)
@@ -395,6 +413,43 @@ def run_members(args: argparse.Namespace, me: str) -> None:
             views[address] = None
     members = list_members(hub, last, views, _lane_children(args.hc, hub))
     print(json.dumps(members, ensure_ascii=False))
+
+
+def run_sync(args: argparse.Namespace, me: str) -> None:
+    hub, roster = _lane_hub(args, me)
+    last = last_events(read_events(roster.ledger), hub.lane)
+    views: dict[str, TerminalView | None] = {hub.address: load_target(args.hc, me)}
+    for address, ev in last.items():
+        if ev.event == "stop":
+            continue
+        try:
+            views[address] = load_target(args.hc, address)
+        except HcError:
+            views[address] = None
+    findings = find_drift(hub, last, views, _lane_views(args.hc, hub))
+    applied: list[str] = []
+    if args.apply:
+        for f in findings:
+            if f.kind != "ended":
+                continue
+            append_event(
+                roster.ledger,
+                LedgerEvent(
+                    ts=_now_ts(),
+                    lane=hub.lane,
+                    name=last[f.address].name,
+                    address=f.address,
+                    event="stop",
+                    hub=hub.address,
+                    preset=None,
+                    command=None,
+                    template=None,
+                    brief=None,
+                ),
+            )
+            applied.append(f.address)
+    out = {"findings": [dataclasses.asdict(f) for f in findings], "applied": applied}
+    print(json.dumps(out, ensure_ascii=False))
 
 
 def _parse_ops(raw: str) -> tuple[str, ...]:
@@ -669,7 +724,12 @@ def run_init(args: argparse.Namespace, me: str) -> None:
     )
 
 
-LANE_COMMANDS = {"members": run_members, "link": run_link, "unlink": run_unlink}
+LANE_COMMANDS = {
+    "members": run_members,
+    "link": run_link,
+    "unlink": run_unlink,
+    "sync": run_sync,
+}
 
 
 def run_hc_commands(args: argparse.Namespace) -> None:
@@ -705,6 +765,7 @@ def run(args: argparse.Namespace) -> None:
         "members",
         "link",
         "unlink",
+        "sync",
         "space",
         "preflight",
         "start",
