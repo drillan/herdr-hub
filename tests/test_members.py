@@ -100,7 +100,8 @@ def test_newer_terminal_on_same_address_is_not_member() -> None:
 
 
 def test_rows_before_since_need_adopt() -> None:
-    assert membership(HUB, view(), spawn("t7", ts="2001-09-09T01:46:39+00:00")) is None
+    t = view(created_ms=SINCE_MS - 2_000)
+    assert membership(HUB, t, spawn("t7", ts="2001-09-09T01:46:39+00:00")) is None
 
 
 def test_other_hubs_spawn_needs_adopt() -> None:
@@ -229,3 +230,22 @@ def test_exclusion_reasons() -> None:
         exclusion(HUB, view("t9", created_ms=42, labels={}), link) or ""
     )
     assert "子の条件" in (exclusion(HUB, view(), None) or "")
+
+
+def test_equality_boundaries() -> None:
+    precise = parse_ts("2001-09-09T01:46:50.200+00:00")
+    assert created_before(precise.ms, precise)
+    assert not_before(precise, precise.ms)
+    t = view(parent="t1", created_ms=SINCE_MS)
+    m = membership(HUB, t, None)
+    assert m is not None
+    assert m.source == "child"
+
+
+def test_child_with_other_lane_label_is_not_member() -> None:
+    t = view(parent="t1", created_ms=SINCE_MS + 1, labels={L: "fe", R: "impl"})
+    assert membership(HUB, t, None) is None
+
+
+def test_foreign_row_with_malformed_ts_reports_predecessor() -> None:
+    assert "前任" in (exclusion(HUB, view(), spawn("t7", hub="t0", ts="bad")) or "")

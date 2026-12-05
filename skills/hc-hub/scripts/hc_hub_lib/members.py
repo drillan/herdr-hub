@@ -127,9 +127,9 @@ def not_before(stamp: Stamp, since_ms: int) -> bool:
 
 
 def _row_failure(hub: Hub, target: TerminalView, last: LedgerEvent) -> str | None:
-    stamp = parse_ts(last.ts)
     if last.hub != hub.address:
         return f"前任の hub（{last.hub}）の記録で、自分の記録ではない。adopt で引き継ぐ"
+    stamp = parse_ts(last.ts)
     if not not_before(stamp, hub.since_ms):
         return "在任の開始より前の記録。adopt で引き継ぐ"
     if not created_before(target.created_ms, stamp):
