@@ -283,6 +283,23 @@ def test_cross_lane_hub_send_same_machine_only() -> None:
         check_hub("send", HUB, view("roger/t9", labels={L: "fe", R: "hub"}), None)
 
 
+def test_stopped_target_reason_says_stop() -> None:
+    stop = LedgerEvent(
+        ts="2026-12-05T00:00:00.000+00:00",
+        lane="be",
+        name="w",
+        address="t7",
+        event="stop",
+        hub="t5",
+        preset=None,
+        command=None,
+        template=None,
+        brief=None,
+    )
+    with pytest.raises(GuardError, match="最後の行が stop"):
+        check_hub("send", HUB, view(), stop)
+
+
 def test_label_only_target_is_refused_for_hub() -> None:
     with pytest.raises(GuardError, match="台帳に無く"):
         check_hub("send", HUB, view(), None)

@@ -177,6 +177,8 @@ def _judge(
         return None, reason
     if _is_child(hub, target):
         return Membership("child", CHILD_OPS, None), None
+    if reason is None and last is not None and last.event == "stop":
+        reason = "台帳の最後の行が stop で、子の条件も満たさない"
     return None, reason or "台帳に無く、子の条件も満たさない"
 
 

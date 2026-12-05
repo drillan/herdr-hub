@@ -216,7 +216,9 @@ hc-hub init --lane <L> --approval auto|manual \
 
 `--apply` が書くのは `ended` の `stop` だけ。ほかの種類は表示するだけである。
 
-`sync` は、`hc get` の失敗を時間切れも含めて `ended` として扱う。マシンが遅いときは、`--apply` の前に `hc get` で確かめる。誤って stop を書いた worker は、`adopt` で戻せる。
+`sync` は、端末が見つからないことによる `hc get` の失敗を、時間切れも含めて `ended` として扱う。応答の形が崩れているときだけは `unreadable` になる。マシンが遅いときは、`--apply` の前に `hc get` で確かめる。誤って stop を書いた worker は、`adopt` で戻せる。
+
+Claude などの worker は、作業を終えて `done` になっても live のまま残る。そのため `ended` は、作業が終わっただけでは出ない。worker の停止は、これまでどおり kill → rm → `ledger append --event stop` の順で行う（[messaging.md](messaging.md)）。`ended` は、kill や rm の後に stop を書き忘れた端末や、人が tab を閉じて終わった端末を拾うためのものである。
 
 **`hc-hub machines`** は `hc machine ls` の各マシンについて、`name`・`state`（こちらから届くか）・`sees_us`（向こうからこちらが見えるか。`yes`・`no`・`unknown`）を出す。`sees_us` は、CLI が `hc exec --on <m> hc machine ls --json` を引数を固定して打ち、向こうの一覧にこのマシンがあるかで決める。届かない・時間切れなら `unknown`。`no` なら `next` に、向こうで打つ `hc machine add <このマシン>` を添える。`HC_TERMINAL_ID` は要らず、台帳にも書かない。hub の起動のたびには打たない。Tailscale SSH の check モードの環境では、打つたびにブラウザでの承認か時間切れを待つことになるため（[failure-modes.md](failure-modes.md)）。
 
