@@ -16,7 +16,7 @@
 - **herdr-hub** は、roster（名簿）に載る worker へ briefing を配り、transport（`herdr`・`sendmessage`・`codex-queue`）で送る
 - **herdr-session** は、`herdr session stop` → `attach` でリセットされるエージェント名を capture・restore する道具
 
-両方の hub に共通する考え方:
+両方の hub に共通する考え方は次のとおり。
 
 - skill を読むのは hub だけで、worker は読まない。hub が送る briefing が作法を伝えるので、skill を読まない種類のエージェントでも機能する
 - 人は hub にだけ話し、hub が worker へ配る。worker から人への直接の経路は作らない
