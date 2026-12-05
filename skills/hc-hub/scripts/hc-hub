@@ -4,7 +4,6 @@
 # dependencies = ["pyyaml"]
 # ///
 import argparse
-import contextlib
 import dataclasses
 import json
 import os
@@ -98,7 +97,7 @@ from hc_hub_lib.spawn import (
     spawn_argv,
     start_hub,
 )
-from hc_hub_lib.sync import find_drift
+from hc_hub_lib.sync import NEXT_HUMAN, Finding, find_drift
 from hc_hub_lib.workspace import (
     WorkspaceError,
     require_main_checkout_top,
@@ -295,6 +294,25 @@ def _canonical_address(hc: str, typed: str) -> str:
     return address
 
 
+def _stop_address(roster: Roster, lane: str, typed: str) -> str:
+    # stop は rm の後に打つ。rm は名前を空けるので hc get では引かず、台帳から決める
+    live = {
+        a: ev
+        for a, ev in last_events(read_events(roster.ledger), lane).items()
+        if ev.event != "stop"
+    }
+    if typed in live:
+        return typed
+    named = [a for a, ev in live.items() if ev.name == typed]
+    if len(named) == 1:
+        return named[0]
+    msg = (
+        f"--address {typed!r} をレーン {lane} の台帳から一つに決められない。"
+        "台帳の tN の宛先を指定する（hc-hub ledger list で見る）"
+    )
+    raise LedgerError(msg)
+
+
 def run_ledger(args: argparse.Namespace) -> None:
     roster = load_roster(args.roster)
     if args.ledger_command == "list":
@@ -307,13 +325,10 @@ def run_ledger(args: argparse.Namespace) -> None:
         msg = f"未知のレーン {args.lane!r}（roster: {roster.path}）"
         raise RosterError(msg)
     _check_append_args(args, roster)
-    address = args.address
-    if args.event != "stop":
-        address = _canonical_address(args.hc, address)
+    if args.event == "stop":
+        address = _stop_address(roster, args.lane, args.address)
     else:
-        # stop は rm の後に打つので、端末がもう無くてもよい。引けたときだけ正規形にする
-        with contextlib.suppress(HcError):
-            address = _canonical_address(args.hc, address)
+        address = _canonical_address(args.hc, args.address)
     command = _parse_command_json(args.command_json)
     template = args.template
     if args.resolve:
@@ -442,18 +457,37 @@ def run_members(args: argparse.Namespace, me: str) -> None:
     print(json.dumps(members, ensure_ascii=False))
 
 
+def _unreadable_finding(f: Finding) -> Finding:
+    # 端末はあるが応答を読めない。ended にして --apply で stop を書かない
+    if f.kind != "ended":
+        return f
+    return dataclasses.replace(
+        f,
+        kind="mislabeled",
+        detail="hc get の応答を読めず、端末の状態が分からない",
+        next=NEXT_HUMAN,
+    )
+
+
 def run_sync(args: argparse.Namespace, me: str) -> None:
     hub, roster = _lane_hub(args, me)
     last = last_events(read_events(roster.ledger), hub.lane)
     views: dict[str, TerminalView | None] = {hub.address: load_target(args.hc, me)}
+    unreadable: set[str] = set()
     for address, ev in last.items():
         if ev.event == "stop":
             continue
         try:
             views[address] = load_target(args.hc, address)
-        except (HcError, GuardError):
+        except HcError:
             views[address] = None
+        except GuardError:
+            views[address] = None
+            unreadable.add(address)
     findings = find_drift(hub, last, views, _lane_views(args.hc, hub))
+    findings = [
+        _unreadable_finding(f) if f.address in unreadable else f for f in findings
+    ]
     applied: list[str] = []
     if args.apply:
         for f in findings:

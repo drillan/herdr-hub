@@ -557,3 +557,18 @@ def test_cli_members_bad_row_view_becomes_unknown(tmp_path: Path) -> None:
     for cmd in ("members", "sync"):
         p = hub_cli(hc, roster, cmd)
         assert p.returncode == 0, p.stderr
+
+
+def test_cli_sync_apply_does_not_stop_unreadable_view(tmp_path: Path) -> None:
+    roster = make_roster(tmp_path, [row("t8", hub="t5", ts=TS_PLUS_10)])
+    hc = make_fake_hc(
+        tmp_path,
+        {"t5": {"labels": HUB_LABELS}, "t8": {"created_ms": "bad"}},
+        [],
+    )
+    p = hub_cli(hc, roster, "sync", "--apply")
+    assert p.returncode == 0, p.stderr
+    out = json.loads(p.stdout)
+    assert out["applied"] == []
+    assert all(f["kind"] != "ended" for f in out["findings"])
+    assert len(ledger_rows(tmp_path)) == 1

@@ -546,16 +546,68 @@ def test_cli_append_unresolvable_address_writes_nothing(tmp_path: Path) -> None:
     assert not (tmp_path / "ledger.jsonl").exists()
 
 
-def test_cli_append_stop_for_removed_terminal_keeps_typed_address(
-    tmp_path: Path,
-) -> None:
-    p = _append_cli(
-        _roster(tmp_path),
-        HUB_LABELS,
-        {"--address": "t8", "--event": "stop", "--command-json": None},
-    )
+def _stop_cli(
+    tmp_path: Path, typed: str, terminals: dict[str, dict[str, Any]] | None = None
+) -> subprocess.CompletedProcess[str]:
+    roster = _roster(tmp_path)
+    hc = make_fake_hc(tmp_path, {"t5": {"labels": HUB_LABELS}, **(terminals or {})}, [])
+    return fake_run_cli(
+        "ledger", "append", "--roster", str(roster), "--hc", str(hc),
+        "--lane", "be", "--name", "w", "--address", typed,
+        "--event", "stop", "--hub", "t5",
+        env_extra={"HC_TERMINAL_ID": "t5"},
+    )  # fmt: skip
+
+
+def _seed(tmp_path: Path, rows: list[tuple[str, str, str]]) -> None:
+    roster = _roster(tmp_path)
+    with (tmp_path / "ledger.jsonl").open("w") as f:
+        for name, addr, event in rows:
+            f.write(
+                json.dumps(
+                    {
+                        "ts": "2026-12-05T00:00:00+00:00",
+                        "lane": "be",
+                        "name": name,
+                        "address": addr,
+                        "event": event,
+                        "hub": "t5",
+                        "preset": None,
+                        "command": ["x"] if event == "spawn" else None,
+                        "template": None,
+                        "brief": None,
+                    }
+                )
+                + "\n"
+            )
+    assert roster.exists()
+
+
+def _stored(tmp_path: Path) -> list[str]:
+    roster = tmp_path / ".hc-hub.yml"
+    rows = json.loads(fake_run_cli("ledger", "list", "--roster", str(roster)).stdout)
+    return [r["address"] for r in rows if r["event"] == "stop"]
+
+
+def test_cli_stop_accepts_ledger_address_without_hc_get(tmp_path: Path) -> None:
+    _seed(tmp_path, [("w", "t8", "spawn")])
+    p = _stop_cli(tmp_path, "t8")
     assert p.returncode == 0, p.stderr
-    rows = json.loads(
-        fake_run_cli("ledger", "list", "--roster", str(tmp_path / ".hc-hub.yml")).stdout
-    )
-    assert rows[0]["address"] == "t8"
+    assert _stored(tmp_path) == ["t8"]
+
+
+def test_cli_stop_maps_name_through_ledger_not_live_terminal(tmp_path: Path) -> None:
+    _seed(tmp_path, [("w", "t8", "spawn")])
+    # 名前 w は rm の後に別の live な端末 t99 に付いている
+    p = _stop_cli(tmp_path, "w", {"w": {"address": "t99"}})
+    assert p.returncode == 0, p.stderr
+    assert _stored(tmp_path) == ["t8"]
+
+
+def test_cli_stop_unknown_or_ambiguous_value_refused(tmp_path: Path) -> None:
+    _seed(tmp_path, [("w", "t8", "spawn"), ("w", "t9", "spawn")])
+    for typed in ("nowhere", "w"):
+        p = _stop_cli(tmp_path, typed, {"nowhere": {"address": "t99"}})
+        assert p.returncode == 2
+        assert "tN" in p.stderr
+    assert _stored(tmp_path) == []
