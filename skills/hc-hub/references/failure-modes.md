@@ -28,6 +28,8 @@
 | 別のマシンへの操作が 60 秒止まる（実測） | roger から patraqushe への ssh が、Tailscale SSH の check モードでブラウザでの承認を求め、対話できない接続は 60 秒で時間切れになった | 承認を待つ環境では、別のマシンへの `hc exec --on` も `hc get` も止まりうる。`hc-hub machines` は CLI の中で時間の上限を設けて打ち、届かなければ `sees_us` を `unknown` にして返す。hub の起動のたびには打たず、別のマシンとやりとりする前に打つ。link の相手へのガードが時間切れでエラーになったら、操作せずに止まる（止まる側に倒れる） |
 | 向こうのマシンからこちらが見えない（実測） | patraqushe で `hc machine add roger` しても、roger の `hc machine ls` は空だった。相手の hub がこちらへ返事を `hc send` できない | マシンの登録は片方向。`hc-hub machines` の `sees_us` が `no` なら、`next` に出る `hc machine add <このマシン>` を向こうで打ってもらう。打てないあいだは、link に `read`・`wait` を含め、`hc wait`・`hc read` で返事を拾う（[messaging.md](messaging.md)） |
 | 別のマシンへの `hc send --wait` が途中で切れる（実測） | `lost the line to roger during the call`（kind: unavailable）で戻ったが、メッセージは届いていて、相手のターンも最後まで進んでいた | 戻り値を未配送の証拠にしない。送り直す前に `hc read` で相手の画面を読む（二重に届けない） |
+| 別のマシンからのメッセージの差出人を宛先に使えない（実測） | タグが `<hc from="7628153dab51…/t1m">` のように、マシンの名前ではなくマシンの ID で出る | ID を `hc machine ls` の `id` と照らしてマシンの名前を引き、`patraqushe/t1m` の形で返す。guard と link の宛先も名前の形で書く |
+| 別のマシンの hub の依頼で link を張ろうとして止められる（実測） | 受けた側の Claude Code の auto mode が「Unsanctioned Communication」でコマンドを止めた | 想定どおりの動き。link はそのマシンの人の指示でだけ張る。止められたら別の手段に回らず、人に確かめる（[lanes.md](lanes.md)） |
 | 人が tab を閉じて worker が終わる | worker が `finished` で見つかる | 画面のラベルが付いたターミナルは、tab を閉じると終了する（spec）。終了した worker として扱い、台帳に `stop` を記録する |
 
 ## 運用固有の罠

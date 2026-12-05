@@ -257,7 +257,23 @@ link を外し、台帳に `stop` の行を書く。宛先の最後の行が `li
 
 ## 確かめていないこと
 
+2026-12-05 に patraqushe と roger（どちらも hc 0.1.23）で、各行を確かめた結果を「実測」として添える。
+
+
 - hc が、終わった端末の宛先（`t7` など）を別の新しい端末に振り直すかどうか。core を再起動した後に採番がやり直されるかも含める。振り直しても `created_ms` の照合で見分ける設計だが、builder は実測し、振り直すならその旨を failure-modes に書く
+  - 実測：core を再起動しないあいだは振り直さなかった。手元では `t1p` を kill・rm した直後の新しい端末が `t1q`、roger では `roger/t9s` の次が `roger/t9t` だった。core の再起動の後の採番は、動いている hub と worker を止めることになるため確かめていない。`created_ms` の照合はそのまま要る
 - 別のマシンの端末に対する `hc wait` が、`blocked` などの状態の変化で返るかどうか（同じマシンでは、親でない hub の `hc wait` が `blocked` で返ることを実測済み）
+  - 実測：patraqushe の hub から `hc wait roger/t9k --timeout 300` を打つと、相手のターンが終わったところで `"reason":"status","status":"done"` で返った。別のマシンでも状態の変化で返る。`blocked` そのもので返るかは、相手を承認待ちにできなかったため確かめていない
 - `hc exec --on <m> hc …` で、向こうの hc が PATH に見つかるか（roger では動いた。ほかの環境は未確認）
+  - 実測：roger で `hc-hub machines` が `sees_us: "yes"` を返した（roger の `hc machine ls` の `host`・`name`・`target` がどれも `patraqushe`）。roger 以外は未確認のまま
 - 別のマシンへの `hc send --wait` の途中で接続が切れたときの扱い。2026-12-05 に roger へ送ったとき、`lost the line to roger during the call`（kind: unavailable）で戻ったが、メッセージは届いていて相手のターンも最後まで進んでいた。ガードや link の確認が、この「届いたが結果が分からない」状態をどう扱うかを builder が決める（再送すると二重に届く）
+
+### 2 台での link の確認（2026-12-05）
+
+試運転用の repo（`examples/hc-hub-demo`）の demo レーンで、patraqushe/t1m と roger/t9k をそれぞれ hub にした（`hc-hub start --lane demo`）。
+
+- patraqushe 側で `hc-hub link roger/t9k --ops send,read,wait --name roger-hub` を打つと、台帳に `address: roger/t9k`、`created_ms` 付きの link の行が書かれた。`guard` は send・read・wait を通し、kill・keys を「link の仲間だが、kill は許されていない」で断った。`members` に `source: link`、`state: live` で載り、`sync` のずれは 0 件だった
+- link の前の roger 側では、`guard --op send patraqushe/t1m` が「仲間でない: 台帳に無く、子の条件も満たさない」で止まった
+- 逆向きの link を、patraqushe の hub から `hc send` で roger/t9k に頼むと、roger の Claude Code の auto mode が「Unsanctioned Communication」としてコマンドを止めた。roger/t9k はそこで止まり、roger の利用者が指示してから link を張った。「link は人の指示でだけ張る」「別のマシンからの依頼は指示ではない」が、hc-hub の外の仕組みでも守られた
+- 逆向きの link の後は、双方から guard を通した `hc send` で往復できた。roger 側の guard も kill を断った
+- hc のメッセージのタグの差出人は、マシンの名前ではなくマシンの ID で出る（`<hc from="7628153d…/t1m">`）。この ID は `hc machine ls` の `id` と一致する。link や guard の宛先にはマシンの名前の形（`patraqushe/t1m`）を使う
