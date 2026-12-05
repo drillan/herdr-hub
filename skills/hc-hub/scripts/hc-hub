@@ -296,7 +296,7 @@ def run_ledger(args: argparse.Namespace) -> None:
     append_event(
         roster.ledger,
         LedgerEvent(
-            ts=datetime.now(UTC).isoformat(timespec="milliseconds"),
+            ts=_now_ts(),
             lane=args.lane,
             name=args.name,
             address=args.address,
@@ -357,9 +357,7 @@ def _now_ts() -> str:
 
 def _lane_hub(args: argparse.Namespace, me: str) -> tuple[Hub, Roster]:
     hub = hub_of(me, get_labels(args.hc, me))
-    roster = load_roster(args.roster)
-    require_lane_hub(get_labels(args.hc, me), hub.lane)
-    return hub, roster
+    return hub, load_roster(args.roster)
 
 
 def _lane_children(hc: str, hub: Hub) -> list[TerminalView]:
@@ -387,7 +385,7 @@ def _lane_children(hc: str, hub: Hub) -> list[TerminalView]:
 def run_members(args: argparse.Namespace, me: str) -> None:
     hub, roster = _lane_hub(args, me)
     last = last_events(read_events(roster.ledger), hub.lane)
-    views: dict[str, TerminalView | None] = {}
+    views: dict[str, TerminalView | None] = {hub.address: load_target(args.hc, me)}
     for address, ev in last.items():
         if ev.event == "stop":
             continue

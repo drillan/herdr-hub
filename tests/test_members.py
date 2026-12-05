@@ -496,6 +496,8 @@ def test_cli_members_lists_self_spawn_link_child(tmp_path: Path) -> None:
         "t3": "child",
     }
     assert got["roger/t9k"]["state"] == "live"
+    assert got["t5"]["state"] == "live"
+    assert got["t5"]["role"] == "hub"
 
 
 def test_cli_members_skips_remote_rows_of_lane_listing(tmp_path: Path) -> None:

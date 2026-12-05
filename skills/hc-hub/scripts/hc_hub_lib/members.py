@@ -220,7 +220,7 @@ def list_members(
         if view is None:
             # hc get に失敗した宛先。記録の通りに載せ、状態は分からない
             source = ev.event
-            ops = ev.ops or () if source == "link" else GUARDED_OPS
+            ops = (ev.ops or ()) if source == "link" else GUARDED_OPS
             out.append(_member(address, ev.name, None, source, tuple(ops)))
             continue
         found = membership(hub, view, ev)
