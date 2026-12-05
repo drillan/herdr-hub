@@ -181,8 +181,8 @@ hc-hub init --lane <L> --approval auto|manual \
 | `hc-hub members` | 自分のレーンの仲間の一覧を JSON 配列で出す。ガードと同じ計算を使う（[lanes.md](lanes.md)） |
 | `hc-hub link <machine/t> --ops <op,...> --name <名>` | 別のマシンの hub を仲間に加え、台帳に `link` の行を書く。人の指示があるときだけ打つ |
 | `hc-hub unlink <machine/t>` | link を外し、台帳に `stop` の行を書く |
-| `hc-hub sync [--apply]` | 自分のレーンの台帳と、今動いている端末のずれを JSON 配列で出す。`--apply` のときだけ、終わった仲間に `stop` を書く |
-| `hc-hub machines` | 登録したマシンごとに、こちらから届くかと、向こうからこちらが見えるかを JSON で出す。必要なときに打つ診断 |
+| `hc-hub sync [--apply]` | 自分のレーンの台帳と、今動いている端末のずれを JSON で出す。`--apply` のときだけ、終わった仲間に `stop` を書く |
+| `hc-hub machines` | 登録したマシンごとに、こちらから届くかと、向こうからこちらが見えるかを JSON 配列で出す。必要なときに打つ診断 |
 
 起動・ガードの `hc-hub start`・`spawn`・`spawn-argv`・`guard`・`space`・`preflight` は [lanes.md](lanes.md) と [startup.md](startup.md)。
 
@@ -202,7 +202,7 @@ hc-hub init --lane <L> --approval auto|manual \
 
 **`hc-hub unlink <machine/t>`** は、宛先の最後の行が `link` でなければエラーにする（spawn・adopt の相手を unlink で外さない）。宛先が今は見えなくても書ける。マシンが落ちていても外せるようにするため。
 
-**`hc-hub sync`** は、既定では台帳に書かない。各項目に `kind`・`address`・`name`・`detail`（理由）・`next`（次に打つこと）を出す。
+**`hc-hub sync`** は、既定では台帳に書かない。出力は `findings`（ずれの項目の配列）と `applied`（`--apply` で stop を書いた宛先）。各項目は `kind`・`address`・`name`・`detail`（理由）・`next`（次に打つこと）を持つ。
 
 | `kind` | 中身 | 次に打つこと |
 |---|---|---|
