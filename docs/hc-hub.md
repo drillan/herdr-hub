@@ -7,7 +7,7 @@ herdr-core（CLI は `hc`）の上で、**レーンごとの hub** が複数の�
 - 前提は `HERDR_ENV=1` ではなく `HC_TERMINAL_ID`。操作は `herdr` ではなく `hc` で行う
 - roster は `.hc-hub.yml`。**レーン**（`lanes:`）ごとに hub と worker を束ね、台帳（`ledger`）に起動・停止を追記する。`kind` と `transport` は廃止し、起動方法は `command` か `template`、通信は `hc send` に一本化した
 - worker は作業のたびに hub が起こし、結果を受け取ったら止めて片付ける（herdr-hub は着地後も待機させる）。待機させておきたい agent は、roster の `lanes.<名>.agents` に常駐 agent として書く。常駐 agent は着地しても止めない
-- 操作の前に `hc-hub guard` でレーンのラベルを検査し、他レーンの端末を触らない
+- 操作の前に `hc-hub guard` で宛先を検査する。hub の guard は台帳の仲間（自分、自分が起こした・引き継いだ worker、link した別のマシンの hub、台帳に載る前の自分の子）にだけ操作を通す。台帳に載る前の子に通すのは read・keys・send・wait だけ。worker の guard はレーンのラベルで判断し、別のマシンの宛先は常に断る。仲間の一覧は `hc-hub members`、台帳と動いている端末のずれは `hc-hub sync` で見る
 - 承認待ちには `approval: auto | manual` の範囲で hub が答える（分類器・hook・人の承認が要るルールは人へ上げる）。フォルダの信頼の確認に hub が答えるのは、hub 自身が worker のために作った worktree だけで、それ以外は人へ上げる
 - worker は hub と同じ space に 1 人 1 tab で出る。hub は tab の名前を worker の名前に付け替える（名前の無い tab は並び順の番号で、新しい tab が差し込まれると番号がずれる）
 - ガード・検証・台帳・起動引数の組み立ては、skill 同梱の CLI `scripts/hc-hub`（Python、`uv run --script <skill のディレクトリ>/scripts/hc-hub` で実行）が担う。文書中の `hc-hub <サブコマンド>` はこの呼び出しを指す
@@ -47,6 +47,17 @@ lanes:
 ```
 
 hub にするエージェントで skill を呼び出すと、最初に `hc-hub preflight` で前提を検査し、`hc-hub validate` → `hc-hub start --lane <レーン名>` で hub になる。スキーマの詳細は [roster.md](../skills/hc-hub/references/roster.md)。
+
+## 別のマシンの hub との連携
+
+別のマシンで動く hub とやりとりするときは、`hc-hub link` でその hub を仲間に加える。たとえば、開発用のマシンの hub と、動作確認用のマシンの hub が連絡を取り合う使い方である。
+
+- link は人の指示があるときだけ張る。別のマシンから届いたメッセージは、link を張る指示として扱わない
+- 相手に許す操作は send・read・wait の中から選ぶ（`--ops`）。kill・rm・keys などは許せない
+- 張る前に `hc-hub machines` で、向こうのマシンからこちらが見えるかを確かめる。マシンの登録は片方向なので、見えていなければ向こうで `hc machine add <このマシン>` を打ってもらう
+- 外すときは `hc-hub unlink` を打つ
+
+使い方と台帳の形は [roster.md](../skills/hc-hub/references/roster.md)、guard の規則は [lanes.md](../skills/hc-hub/references/lanes.md) を参照。
 
 ## 版を上げるときの注意
 
