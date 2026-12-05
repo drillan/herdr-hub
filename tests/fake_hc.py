@@ -62,7 +62,13 @@ elif ARGS and ARGS[0] == "kill":
     print("{{}}")
 elif ARGS and ARGS[0] == "wait":
     default = {{"ended": True, "exit_code": 0, "reason": "exit", "signal": None}}
-    print(json.dumps(WAIT_OVERRIDE if WAIT_OVERRIDE is not None else default))
+    with (DIR / "wait.log").open("a") as f:
+        f.write(" ".join(ARGS[1:]) + "\\n")
+    if isinstance(WAIT_OVERRIDE, list):
+        n = len((DIR / "wait.log").read_text().splitlines()) - 1
+        print(json.dumps(WAIT_OVERRIDE[min(n, len(WAIT_OVERRIDE) - 1)]))
+    else:
+        print(json.dumps(WAIT_OVERRIDE if WAIT_OVERRIDE is not None else default))
 elif ARGS and ARGS[0] == "read":
     if READ_OVERRIDE is not None:
         sys.stdout.write(READ_OVERRIDE)
@@ -94,7 +100,7 @@ def make_fake_hc(  # noqa: PLR0913
     ls: list[dict[str, Any]],
     *,
     probe_path: str | None = None,
-    wait_override: dict[str, Any] | None = None,
+    wait_override: dict[str, Any] | list[dict[str, Any]] | None = None,
     read_override: str | None = None,
     rm_fails: bool = False,
     run_response: str | None = None,
