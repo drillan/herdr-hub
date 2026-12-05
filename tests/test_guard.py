@@ -6,12 +6,20 @@ from hc_hub_lib.guard import (
     GUARDED_OPS,
     GuardError,
     check,
+    check_hub,
     check_own_terminal,
     check_placement_tab,
+    check_worker,
 )
+from hc_hub_lib.ledger import LedgerEvent
+from hc_hub_lib.members import Hub, TerminalView
 
 L = "hc-hub.lane"
 R = "hc-hub.role"
+SINCE_MS = 1_000_000_000_000
+HUB = Hub(address="t1", lane="be", since_ms=SINCE_MS)
+TS_PLUS_10 = "2001-09-09T01:46:50+00:00"
+TS_MINUS_10 = "2001-09-09T01:46:30+00:00"
 
 
 def test_same_lane_allows_every_guarded_op() -> None:
@@ -143,3 +151,156 @@ def test_own_terminal_with_worker_role_is_refused() -> None:
 def test_own_session_on_other_terminal_is_refused() -> None:
     with pytest.raises(GuardError, match="t1"):
         check_own_terminal("t15", {}, ["t1"])
+
+
+def view(
+    address: str = "t7",
+    *,
+    state: str = "live",
+    created_ms: int = SINCE_MS + 9_000,
+    labels: dict[str, str] | None = None,
+    parent: str | None = None,
+) -> TerminalView:
+    return TerminalView(
+        address=address,
+        state=state,
+        labels={L: "be", R: "impl"} if labels is None else labels,
+        parent=parent,
+        created_ms=created_ms,
+    )
+
+
+def row(  # noqa: PLR0913
+    address: str,
+    event: str = "spawn",
+    *,
+    ts: str = TS_PLUS_10,
+    hub: str = "t1",
+    ops: tuple[str, ...] | None = None,
+    created_ms: int | None = None,
+) -> LedgerEvent:
+    return LedgerEvent(
+        ts=ts,
+        lane="be",
+        name="w",
+        address=address,
+        event=event,  # type: ignore[arg-type]
+        hub=hub,
+        preset=None,
+        command=("x",) if event == "spawn" else None,
+        template=None,
+        brief=None,
+        ops=ops,
+        created_ms=created_ms,
+    )
+
+
+def passes(op: str, target: TerminalView, last: LedgerEvent | None) -> bool:
+    try:
+        check_hub(op, HUB, target, last)
+    except GuardError:
+        return False
+    return True
+
+
+def test_hub_spawned_worker_every_op() -> None:
+    for op in GUARDED_OPS:
+        check_hub(op, HUB, view(), row("t7"))
+
+
+def test_hub_unguarded_op_refused() -> None:
+    with pytest.raises(GuardError, match="ガード対象外"):
+        check_hub("nope", HUB, view(), row("t7"))
+
+
+def test_hub_child_only_limited_ops() -> None:
+    child = view(parent="t1")
+    for op in ("read", "keys", "send", "wait"):
+        check_hub(op, HUB, child, None)
+    for op in ("kill", "rm", "label"):
+        with pytest.raises(GuardError):
+            check_hub(op, HUB, child, None)
+
+
+def test_hub_link_only_recorded_ops() -> None:
+    target = view("t9", labels={L: "fe", R: "hub"}, created_ms=5)
+    last = row("t9", "link", ops=("send",), created_ms=5)
+    check_hub("send", HUB, target, last)
+    for op in ("read", "keys", "kill"):
+        with pytest.raises(GuardError, match="許されていない"):
+            check_hub(op, HUB, target, last)
+
+
+def test_hub_dead_member_only_rm() -> None:
+    dead = view(state="ended")
+    check_hub("rm", HUB, dead, row("t7"))
+    for op in GUARDED_OPS - {"rm"}:
+        with pytest.raises(GuardError):
+            check_hub(op, HUB, dead, row("t7"))
+
+
+def test_hub_cleanup_after_stop_allows_rm_only() -> None:
+    dead = view(state="ended")
+    last = row("t7", "stop")
+    check_hub("rm", HUB, dead, last)
+    with pytest.raises(GuardError):
+        check_hub("kill", HUB, dead, last)
+    assert not passes("rm", view(), last)
+
+
+def test_hub_cleanup_after_predecessors_stop() -> None:
+    check_hub("rm", HUB, view(state="ended"), row("t7", "stop", hub="t0"))
+
+
+def test_cross_lane_hub_send_requires_different_lane() -> None:
+    other = view("t9", labels={L: "fe", R: "hub"})
+    check_hub("send", HUB, other, None)
+    same = view("t9", labels={L: "be", R: "hub"})
+    with pytest.raises(GuardError):
+        check_hub("send", HUB, same, None)
+    with pytest.raises(GuardError):
+        check_hub("read", HUB, other, None)
+
+
+def test_cross_lane_hub_send_same_machine_only() -> None:
+    with pytest.raises(GuardError):
+        check_hub("send", HUB, view("roger/t9", labels={L: "fe", R: "hub"}), None)
+
+
+def test_label_only_target_is_refused_for_hub() -> None:
+    with pytest.raises(GuardError, match="台帳に無く"):
+        check_hub("send", HUB, view(), None)
+
+
+def test_predecessor_worker_needs_adopt_before_kill() -> None:
+    target = view(created_ms=SINCE_MS - 20_000)
+    spawned = row("t7", ts=TS_MINUS_10, hub="t0")
+    with pytest.raises(GuardError, match="adopt"):
+        check_hub("kill", HUB, target, spawned)
+    check_hub("kill", HUB, target, row("t7", "adopt", ts=TS_PLUS_10))
+
+
+def test_remote_target_never_passes_label_rules() -> None:
+    t = view(
+        "roger/t5",
+        labels={L: "be", R: "hub"},
+        parent="t1",
+        created_ms=HUB.since_ms + 1,
+    )
+    with pytest.raises(GuardError):
+        check_worker("send", {L: "be", R: "impl"}, t)
+    with pytest.raises(GuardError):
+        check_hub("send", HUB, t, None)
+
+
+def test_worker_same_lane_still_passes() -> None:
+    for op in GUARDED_OPS:
+        check_worker(op, {L: "be", R: "impl"}, view())
+
+
+def test_worker_other_lane_refused() -> None:
+    other = view(labels={L: "fe", R: "hub"})
+    with pytest.raises(GuardError):
+        check_worker("send", {L: "be", R: "impl"}, other)
+    with pytest.raises(GuardError):
+        check_worker("send", {L: "be", R: "hub"}, other)
