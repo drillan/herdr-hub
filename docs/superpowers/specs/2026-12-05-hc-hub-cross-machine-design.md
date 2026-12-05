@@ -94,7 +94,7 @@
 
 `since` より前の `spawn`・`adopt` の行は、宛先が同じでも、自分が新しく `adopt` するまで仲間にしない。
 
-同じ hub が `hc-hub start` を打ち直したとき（版を上げた後、hc-session の restore で再開した後）に since が新しくなると、自分の worker まで仲間から外れる。そこで `start` は、同じレーンの `hc-hub.since` があり、一緒に残す `hc-hub.since-session` が今の `claude.session`（hc-session が付ける）と一致するときは、since を保つ（設計者の判断、計画のレビューを受けて）。セッションが違う、または `claude.session` が無いときは新しい since にする。同じ端末で後任が起きた場合はセッションが違うので、前任の記録と見分けられる。
+同じ hub が `hc-hub start` を打ち直したとき（版を上げた後、hc-session の restore で再開した後）に since が新しくなると、自分の worker まで仲間から外れる。そこで `start` は、同じレーンの `hc-hub.since` があり、一緒に残す `hc-hub.since-session` が今の `claude.session`（hc-session が付ける）と一致するときは、since を保つ（設計者の判断、計画のレビューを受けて）。セッションが違う、または `claude.session` が無いときは新しい since にする。さらに、自分の端末の前面のプログラム（`hc get` の `foreground.name`）が `claude` でなければ、ラベルが一致していても新しい since にする（実装のレビューで見つかった。`claude.session` は hc-session が付けたまま残るので、Claude 以外のエージェントが同じ端末で後任の hub になると、前任のセッションのラベルが一致してしまう）。同じ端末で後任が起きた場合はセッションが違うので、前任の記録と見分けられる。
 
 版を上げた直後の hub には since がまだ無いので、ガードは `hc-hub start` の打ち直しを求める。打ち直すと since は今の時刻になり、それまでの自分の spawn の行は仲間から外れる。版を上げたら、続けて使う worker を `adopt` し直す（リリースの注記に書く）。
 
