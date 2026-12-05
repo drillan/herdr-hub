@@ -293,6 +293,12 @@ def test_remote_target_never_passes_label_rules() -> None:
         check_hub("send", HUB, t, None)
 
 
+def test_remote_stopped_target_never_passes_cleanup() -> None:
+    t = view("roger/t9", state="ended", labels={L: "fe", R: "hub"})
+    with pytest.raises(GuardError):
+        check_hub("rm", HUB, t, row("roger/t9", "stop"))
+
+
 def test_worker_same_lane_still_passes() -> None:
     for op in GUARDED_OPS:
         check_worker(op, {L: "be", R: "impl"}, view())

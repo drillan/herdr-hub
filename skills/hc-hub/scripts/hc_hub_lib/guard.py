@@ -118,6 +118,7 @@ def check_hub(
         and last.event == "stop"
         and target.state != "live"
         and op == "rm"
+        and not is_remote(target.address)
     ):
         return
     if m is not None:
