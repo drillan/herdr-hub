@@ -42,6 +42,21 @@ def test_probe_core_timeout_still_removes(tmp_path: Path) -> None:
     assert "t90" in (tmp_path / "rm.log").read_text()
 
 
+def test_probe_core_rewaits_after_message(tmp_path: Path) -> None:
+    message = {
+        "ended": False,
+        "reason": "message",
+        "exit_code": None,
+        "from": "roger/t9k",
+    }
+    done = {"ended": True, "reason": "exit", "exit_code": 0}
+    fake = _fake(tmp_path, wait_override=[message, message, done])
+    result = probe_core(fake, ["claude"], tmp_path)
+    assert result == {"claude": True}
+    assert len((tmp_path / "wait.log").read_text().splitlines()) == 3
+    assert "t90" in (tmp_path / "rm.log").read_text()
+
+
 def test_probe_core_nonzero_exit_is_error(tmp_path: Path) -> None:
     fake = _fake(
         tmp_path,

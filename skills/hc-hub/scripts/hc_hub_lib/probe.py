@@ -1,10 +1,12 @@
 import json
+import math
 import os
 import pwd
 import re
 import secrets
 import shlex
 import subprocess
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -97,9 +99,16 @@ def _parse(output: str, nonce: str, names: Sequence[str]) -> dict[str, bool]:
 
 
 def _check_ended(hc: str, address: str) -> None:
-    waited = _hc_object(
-        hc, ["wait", "--json", address, "--timeout", str(PROBE_WAIT_SECONDS)]
-    )
+    # hc wait は、待っている側の端末にメッセージが届くと reason: message で返る。
+    # probe はまだ動いているので、残りの時間で待ち直す
+    deadline = time.monotonic() + PROBE_WAIT_SECONDS
+    while True:
+        remaining = max(1, math.ceil(deadline - time.monotonic()))
+        waited = _hc_object(
+            hc, ["wait", "--json", address, "--timeout", str(remaining)]
+        )
+        if waited.get("reason") != "message" or time.monotonic() >= deadline:
+            break
     if (
         waited.get("ended") is not True
         or waited.get("reason") != "exit"
